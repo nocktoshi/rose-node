@@ -17,8 +17,9 @@ import {
   hashProof,
   leafHash,
   storedBlockId,
+  verifyPow,
 } from '../src/consensus/index.js';
-import {parseHeardBlock} from '../src/primitives/index.js';
+import {parseHeardBlock, stripPageProof} from '../src/primitives/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, 'fixtures', 'heard-block.jam');
@@ -59,5 +60,16 @@ describe.skipIf(!hasFixture)('computeBlockId — real mainnet block', () => {
     // Full check: hash-hashable over the commitment + hash-proof over the
     // real STARK proof reproduces the block's own digest.
     expect(computeBlockId(page, hashProof)).toBe(storedBlockId(page));
+  });
+
+  it('verifies proof-of-work: puzzle commitment + difficulty target', () => {
+    const r = verifyPow(page);
+    expect(r.status).toBe('ok');
+    expect(r.proofHash! <= r.target!).toBe(true);
+  });
+
+  it('reports no-proof when the proof has been stripped', () => {
+    const strippedPage = cueTree(stripPageProof(readFileSync(fixture))).tail;
+    expect(verifyPow(strippedPage).status).toBe('no-proof');
   });
 });

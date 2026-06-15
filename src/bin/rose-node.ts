@@ -119,27 +119,38 @@ const runVerify = async (): Promise<void> => {
   if (process.argv.includes('--recompute')) {
     const tip = store.getTip();
     const limit = Number(argValue('--recompute') ?? '20') || 20;
-    let ok = 0;
-    let mismatch = 0;
+    let idOk = 0;
+    let idBad = 0;
     let stripped = 0;
+    let powOk = 0;
+    let powBad = 0;
     if (tip) {
       for (const {blockId} of store.getCanonicalDescending(tip.height, limit)) {
         const body = store.getBody(blockId);
         if (!body) continue;
-        const r = verifyBlockBody(body);
-        if (r.status === 'ok') ok += 1;
-        else if (r.status === 'stripped') stripped += 1;
+        const {id, pow} = verifyBlockBody(body);
+        if (id.status === 'ok') idOk += 1;
+        else if (id.status === 'stripped') stripped += 1;
         else {
-          mismatch += 1;
+          idBad += 1;
           log.error(
-            `block-id mismatch: stored ${r.stored} != computed ${r.computed}`,
+            `block-id mismatch: stored ${id.stored} != computed ${id.computed}`,
           );
+        }
+        if (pow.status === 'ok') powOk += 1;
+        else if (pow.status !== 'no-proof') {
+          powBad += 1;
+          log.error(`pow ${pow.status} for ${short(blockId)}`);
         }
       }
     }
     log.info(
-      `block-id recompute: ${ok} ok, ${mismatch} mismatch, ` +
+      `block-id recompute: ${idOk} ok, ${idBad} mismatch, ` +
         `${stripped} stripped/skipped (limit ${limit})`,
+    );
+    log.info(
+      `pow (puzzle+target): ${powOk} ok, ${powBad} bad ` +
+        '(STARK soundness + state-transition need the kernel)',
     );
   }
 

@@ -13,4 +13,7 @@ export {
 export type {HashProofFn} from './block-id.js';
 export {hashProof} from './hash-proof.js';
 export {verifyBlockId, verifyBlockBody} from './block-verify.js';
-export type {BlockIdResult} from './block-verify.js';
+export type {BlockIdResult, BlockCheck} from './block-verify.js';
+export {proofToPow, digestToAtom} from './hash-proof.js';
+export {verifyPow} from './pow.js';
+export type {PowCheckResult} from './pow.js';

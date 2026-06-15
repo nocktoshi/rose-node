@@ -8,6 +8,7 @@
 import {cueTree, type NounTree} from '@nockchain/rose-ts/internal';
 import {computeBlockId, storedBlockId} from './block-id.js';
 import {hashProof} from './hash-proof.js';
+import {verifyPow, type PowCheckResult} from './pow.js';
 
 export type BlockIdResult =
   | {readonly status: 'ok'; readonly blockId: string}
@@ -40,11 +41,23 @@ export const verifyBlockId = (page: NounTree): BlockIdResult => {
     : {status: 'mismatch', stored, computed};
 };
 
-/** Verify a stored block body (`jam([%heard-block page])`). */
-export const verifyBlockBody = (body: Uint8Array): BlockIdResult => {
+export interface BlockCheck {
+  readonly id: BlockIdResult;
+  readonly pow: PowCheckResult;
+}
+
+/**
+ * Verify a stored block body (`jam([%heard-block page])`): recompute its
+ * block-id (`check-digest`) and check the proof's puzzle + difficulty
+ * (`check-pow`, minus the STARK soundness proof).
+ */
+export const verifyBlockBody = (body: Uint8Array): BlockCheck => {
   const noun = cueTree(body);
   if (!noun || noun.tag === 'atom') {
-    return {status: 'mismatch', stored: '(unparseable)', computed: ''};
+    return {
+      id: {status: 'mismatch', stored: '(unparseable)', computed: ''},
+      pow: {status: 'no-proof'},
+    };
   }
-  return verifyBlockId(noun.tail);
+  return {id: verifyBlockId(noun.tail), pow: verifyPow(noun.tail)};
 };

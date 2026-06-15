@@ -31,6 +31,7 @@ import {
   montify,
   montReduction,
   permute,
+  PRIME,
   type DigestBelts,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
@@ -39,6 +40,8 @@ import {hashPair, leafHash} from './block-id.js';
 const STATE_SIZE = 16;
 const RATE = 10;
 const U64 = (1n << 64n) - 1n;
+/** Number of leading proof objects hashed for proof-of-work (`pow-items`). */
+const POW_ITEMS = 7;
 
 const asAtom = (n: NounTree): bigint => {
   if (n.tag !== 'atom') throw new TypeError('expected atom, got cell');
@@ -185,14 +188,37 @@ const absorb = (sponge: bigint[], digest: DigestBelts): void => {
   permute(sponge);
 };
 
-/** Compute `hash-proof` over a proof noun (`[version objects hashes read-index]`). */
-export const hashProof = (proof: NounTree): DigestBelts => {
-  const objects = asCell(asCell(proof)[1])[0]; // proof.tail.head
+/** proof.objects (`proof = [version objects hashes read-index]`). */
+const proofObjects = (proof: NounTree): NounTree => asCell(asCell(proof)[1])[0];
+
+/** Absorb up to `limit` proof objects and squeeze the 5-belt digest. */
+const squeezeObjects = (objects: NounTree, limit: number): DigestBelts => {
   const sponge = new Array<bigint>(STATE_SIZE).fill(0n);
   let cur = objects;
-  while (cur.tag !== 'atom') {
+  let i = 0;
+  while (cur.tag !== 'atom' && i < limit) {
     absorb(sponge, proofDataDigest(cur.head));
     cur = cur.tail;
+    i += 1;
   }
   return digestFromBelts(sponge.slice(0, 5).map(montReduction));
 };
+
+/** Compute `hash-proof` over a proof noun (`[version objects hashes read-index]`). */
+export const hashProof = (proof: NounTree): DigestBelts =>
+  squeezeObjects(proofObjects(proof), Number.POSITIVE_INFINITY);
+
+/** `digest-to-atom`: pack a 5-belt digest as a base-PRIME atom. */
+export const digestToAtom = (digest: DigestBelts): bigint => {
+  let acc = 0n;
+  let scale = 1n;
+  for (const belt of digest) {
+    acc += belt * scale;
+    scale *= PRIME;
+  }
+  return acc;
+};
+
+/** `proof-to-pow`: the PoW hash = `digest-to-atom(hash-proof(first 7 objects))`. */
+export const proofToPow = (proof: NounTree): bigint =>
+  digestToAtom(squeezeObjects(proofObjects(proof), POW_ITEMS));

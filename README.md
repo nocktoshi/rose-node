@@ -140,11 +140,19 @@ node dist/bin/rose-node.js verify --grpc <endpoint>  # + gRPC oracle cross-check
 monotonic accumulated work, canonical alignment, and that each stored body
 round-trips to its block-id.
 
-`--recompute [N]` performs the node's `check-digest`: it recomputes each block's
-tip5 `compute-digest` from scratch — the commitment **plus the full STARK
-`hash-proof`** transcript — and asserts it equals the block's claimed id. This
-needs the proof, so run the node with `ROSE_NODE_STORE_PROOFS=1` (stripped
-bodies are skipped).
+`--recompute [N]` performs the node's `check-digest` **and** the cheap part of
+`check-pow`:
+
+- **block-id** — recompute each block's tip5 `compute-digest` from scratch (the
+  commitment **plus the full STARK `hash-proof`** transcript) and assert it
+  equals the block's claimed id.
+- **proof-of-work** — the proof's `%puzzle` object commits to this block's
+  `block-commitment` (a stolen proof fails) and `proof-to-pow(proof) ≤ target`
+  (real work was expended).
+
+This needs the proof, so run the node with `ROSE_NODE_STORE_PROOFS=1` (stripped
+bodies are skipped). It does **not** run the STARK soundness check (`verify:nv`)
+or the state transition — those need the Hoon kernel.
 
 With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches recent blocks from the
 official node's public v2 `GetBlocks` and confirms our block-ids match
