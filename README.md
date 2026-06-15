@@ -1,0 +1,153 @@
+# @nockchain/rose-node
+
+A **Reth-style, index-only Nockchain node** in TypeScript, built on
+[`@nockchain/rose-ts`](../rose-ts). It connects to the live Nockchain P2P
+network, parses block ("page") nouns, and indexes the heaviest chain into a
+purpose-built block store (append-only static files + an embedded LMDB index).
+
+It is an **indexer**, not a validator: the Nockchain state-transition function
+and the STARK proof-of-work verifier live in the Hoon kernel and cannot be
+re-implemented in TypeScript. rose-node trusts the network's PoW and indexes
+what it gossips, leaving a clean `Validator` seam to drop in a kernel-backed
+validator (compiled to WASM) later.
+
+## Status
+
+Verified live against mainnet:
+
+- **P2P** — QUIC transport interoperates with rust-libp2p; Kademlia
+  (`/nockchain-1-kad`) peer discovery, Identify, and Ping all negotiate.
+- **Ingest** — receives `%heard-block` / `%heard-tx` gossip over
+  `/nockchain-{1,2}-req-res`, decodes the CBOR frame, and parses the v1 page
+  (height, parent, accumulated-work, tx-ids, coinbase, …).
+- **Storage** — persists block bodies + a consensus index; follows the
+  heaviest chain by accumulated work and resumes from the stored tip on
+  restart.
+- **Mempool** — indexes heard transactions (tx-id → raw tx) as they gossip.
+- **Backfill** — walks parent links down from the tip, fetching ancestor blocks
+  via EquiX-PoW'd `BlockByHeight` requests, so the node builds full history below
+  where tip-following started.
+- **Verification** — an offline chain-consistency check, plus an optional
+  cross-check of recent block-ids against the official node's public v2 gRPC
+  `GetBlocks` oracle.
+- **gRPC server** — serves the node's public v2 `NockchainBlockService.GetBlocks`
+  from the index, byte-compatible with the real node's protobufs, over both
+  standard gRPC (HTTP/2) and **grpc-web + CORS** for browser clients.
+
+## Architecture (modular, Reth-style)
+
+| Module          | Role                                                              |
+| --------------- | ---------------------------------------------------------------- |
+| `network/`      | libp2p QUIC swarm, Kademlia/Identify/Ping, req-res CBOR codec, PoW'd requests |
+| `primitives/`   | `parsePage` / block ("page") types                               |
+| `consensus/`    | `Validator` seam (`IndexValidator` now, kernel-backed later)      |
+| `storage/`      | `StaticFiles` (immutable bodies) + `BlockStore` (LMDB index + mempool) |
+| `pow/` + `equix-wasm/` | EquiX proof-of-work solver (Rust `equix` → WebAssembly)    |
+| `grpc-server/`  | gRPC server (grpc-js) serving public v2 `NockchainBlockService` from the index |
+| `node/`         | `TipFollower` ingest, `backfill`, `NodeBuilder`, `verifyChain` + `crossCheckGrpc` |
+| `bin/`          | `rose-node` CLI (+ `backfill` / `verify` subcommands, `--grpc-port`) |
+
+The req-res CBOR codec is validated byte-for-byte against nockchain's gen1/gen2
+conformance vectors; `parsePage` and the ingest path are tested against a real
+captured mainnet block.
+
+## Run
+
+Requires Node 24 (`.nvmrc`).
+
+```sh
+npm install
+npm run build:wasm   # builds the EquiX PoW solver (needs the Rust toolchain;
+                     # the prebuilt equix-wasm/pkg is committed, so optional)
+npm run build
+node dist/bin/rose-node.js          # connect to mainnet and index the tip
+```
+
+Environment:
+
+- `ROSE_NODE_DATA` — data directory (default `./data`).
+- `ROSE_NODE_RUN_SECS` — stop after N seconds (bounded runs / CI).
+- `ROSE_NODE_BOOTSTRAP` — comma-separated multiaddrs to use instead of the
+  dnsaddr backbone (handy when DNS is flaky or for private nets).
+- `ROSE_NODE_STORE_PROOFS=1` — keep full block bodies including the STARK
+  proof (~116 KB/block). Default strips the proof (~300 B/block, ~400× smaller),
+  keeping the block-id intact — index-only, but no self-validation / re-serving.
+- `ROSE_NODE_MAX_MEMPOOL` — cap on indexed transactions (FIFO eviction;
+  default 50,000, `0` = unbounded).
+- `ROSE_NODE_DEBUG=1` — verbose logging.
+
+### Serve the gRPC block API
+
+```sh
+# standard gRPC (HTTP/2) — grpcurl, tonic, grpc-js, generated stubs
+node dist/bin/rose-node.js --grpc-port 50051
+# grpc-web (+ CORS) — browser clients (connect-web, grpc-web, …)
+node dist/bin/rose-node.js --grpc-web-port 8080
+# both, alongside tip-following
+node dist/bin/rose-node.js --grpc-port 50051 --grpc-web-port 8080
+```
+
+Exposes the node's public v2 `NockchainBlockService`. `GetBlocks` is served
+faithfully from the index (descending pages, hex-height page tokens,
+`current_height` = tip, real block-ids). The other RPCs (`GetBlockDetails`,
+`GetTransactionBlock`, `GetTransactionDetails`) return `UNIMPLEMENTED` — they
+need page data (coinbase split, msg) or chain state (UTXOs) the index does not
+hold. Env equivalents: `ROSE_NODE_GRPC_PORT`, `ROSE_NODE_GRPC_WEB_PORT`,
+`ROSE_NODE_CORS_ORIGIN` (default `*`).
+
+A browser client points at the grpc-web port:
+
+```ts
+import {createPromiseClient} from '@connectrpc/connect';
+import {createGrpcWebTransport} from '@connectrpc/connect-web';
+// NockchainBlockService generated from the public v2 proto
+const client = createPromiseClient(
+  NockchainBlockService,
+  createGrpcWebTransport({baseUrl: 'http://localhost:8080'}),
+);
+const {blocks} = await client.getBlocks({page: {clientPageItemsLimit: 50}});
+```
+
+### Storage footprint
+
+A fully-indexed node (genesis→tip, ~87k blocks) is **~100–150 MB** with the
+default proof-stripping (measured ~300 B/block + ~0.7 KB/block LMDB index), vs
+**~10 GB** with `ROSE_NODE_STORE_PROOFS=1` (~116 KB/block, needed only for a
+validating or block-serving node). The mempool is bounded independently.
+
+### Backfill
+
+```sh
+node dist/bin/rose-node.js backfill --max 100   # fetch 100 ancestors below the tip
+node dist/bin/rose-node.js backfill --to 80000  # backfill down to height 80000
+```
+
+Backfill needs an existing tip (run the node first). It walks parent links
+downward, requesting each ancestor with an EquiX proof-of-work, validates the
+returned block-id against the expected parent (rejecting forks), and stores it
+on the canonical chain without disturbing the tip. Resumable across runs.
+
+### Verify
+
+```sh
+node dist/bin/rose-node.js verify                    # offline chain-consistency
+node dist/bin/rose-node.js verify --grpc <endpoint>  # + gRPC oracle cross-check
+```
+
+`verify` walks the indexed chain checking parent linkage, height succession,
+monotonic accumulated work, canonical alignment, and that each stored body
+round-trips to its block-id. With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches
+recent blocks from the official node's public v2 `GetBlocks` and confirms our
+block-ids match (requires a reachable grpc-web endpoint).
+
+## Deferred (kernel-validation phase)
+
+- **Block-id recompute & PoW verification** — `compute-digest` folds the full
+  STARK proof in via `hash-proof`; this is verifier-grade work for the
+  kernel-validation phase. We recompute nothing today and trust the network's
+  PoW (block-ids are read from the page and authenticated by parent linkage).
+- **`KernelValidator`** — the Hoon kernel compiled to WASM, poked for true
+  PoW/STF validation, behind the existing `consensus/Validator` seam.
+- **Batched/parallel backfill** — backfill currently fetches one block per
+  PoW'd request; `BlockRangeWithTxs` batches + parallel peers would speed deep
+  history sync.

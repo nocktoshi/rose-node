@@ -1,0 +1,142 @@
+/**
+ * Nockchain request-response protocol over libp2p streams.
+ *
+ * Framing matches rust-libp2p's `request_response::cbor::Behaviour`: exactly one
+ * CBOR-encoded message per stream, delimited by the writer half-closing the
+ * stream (EOF) — there is no length prefix. As responder we read the inbound
+ * request to EOF, decode it, then write a single response and close. As
+ * requester (Phase 2) we write the request, half-close, then read the response
+ * to EOF.
+ *
+ * libp2p v3 streams are `MessageStream`s: the stream is itself an async iterable
+ * of inbound bytes (iteration ends when the remote half-closes its write side),
+ * and outbound bytes are written with `send()` then flushed/half-closed with
+ * `close()`.
+ */
+
+import type {Connection, PeerId, Stream} from '@libp2p/interface';
+import type {Multiaddr} from '@multiformats/multiaddr';
+import type {Uint8ArrayList} from 'uint8arraylist';
+import {
+  decodeRequest,
+  decodeResponse,
+  encodeRequest,
+  encodeResponse,
+} from './codec.js';
+import type {NockchainRequest, NockchainResponse} from './messages.js';
+import {FRAME_MAX_BYTES, REQ_RES_PROTOCOLS} from './protocol.js';
+import type {Swarm} from './swarm.js';
+
+export interface PeerContext {
+  readonly peerId: PeerId;
+  readonly protocol: string;
+}
+
+export interface ReqResHandlers {
+  /** Called with the jammed-noun payload of an inbound Gossip. */
+  onGossip?: (message: Uint8Array, ctx: PeerContext) => void | Promise<void>;
+  /**
+   * Optionally serve inbound Request/BatchRequest. When absent we reply
+   * `Ack{acked:false}` — this node indexes the tip rather than serving history.
+   */
+  onRequest?: (
+    req: NockchainRequest,
+    ctx: PeerContext,
+  ) => NockchainResponse | Promise<NockchainResponse>;
+}
+
+const concat = (chunks: Uint8Array[], total: number): Uint8Array => {
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+};
+
+/** Drain a stream to EOF (remote half-close), enforcing a byte cap. */
+const readToEnd = async (
+  stream: AsyncIterable<Uint8Array | Uint8ArrayList>,
+  max: number,
+): Promise<Uint8Array> => {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const bytes = chunk instanceof Uint8Array ? chunk : chunk.subarray();
+    total += bytes.byteLength;
+    if (total > max) throw new Error(`req-res frame exceeds ${max} bytes`);
+    chunks.push(bytes);
+  }
+  return concat(chunks, total);
+};
+
+/** Write one frame and half-close the writable end. */
+const writeFrame = async (stream: Stream, bytes: Uint8Array): Promise<void> => {
+  if (!stream.send(bytes)) await stream.onDrain();
+  await stream.close();
+};
+
+const routeRequest = async (
+  req: NockchainRequest,
+  ctx: PeerContext,
+  handlers: ReqResHandlers,
+): Promise<NockchainResponse> => {
+  switch (req.kind) {
+    case 'Gossip':
+    case 'AuthenticatedGossip':
+      await handlers.onGossip?.(req.message, ctx);
+      return {kind: 'Ack', acked: true};
+    case 'Request':
+    case 'BatchRequest':
+      if (handlers.onRequest) return handlers.onRequest(req, ctx);
+      return {kind: 'Ack', acked: false};
+  }
+};
+
+const handleInbound = async (
+  stream: Stream,
+  connection: Connection,
+  handlers: ReqResHandlers,
+): Promise<void> => {
+  const ctx: PeerContext = {
+    peerId: connection.remotePeer,
+    protocol: stream.protocol,
+  };
+  try {
+    const reqBytes = await readToEnd(stream, FRAME_MAX_BYTES);
+    const response = await routeRequest(decodeRequest(reqBytes), ctx, handlers);
+    await writeFrame(stream, encodeResponse(response));
+  } catch (err) {
+    stream.abort(err instanceof Error ? err : new Error(String(err)));
+  }
+};
+
+/** Register the inbound req-res handler for both protocol generations. */
+export const registerReqRes = async (
+  node: Swarm,
+  handlers: ReqResHandlers = {},
+): Promise<void> => {
+  await node.handle([...REQ_RES_PROTOCOLS], (stream, connection) => {
+    void handleInbound(stream, connection, handlers);
+  });
+};
+
+/**
+ * Open a stream, send one request, and read the single response (Phase 2 active
+ * path; gossip reception needs only {@link registerReqRes}).
+ */
+export const sendRequest = async (
+  node: Swarm,
+  peer: PeerId | Multiaddr | Multiaddr[],
+  request: NockchainRequest,
+  protocols: readonly string[] = REQ_RES_PROTOCOLS,
+): Promise<NockchainResponse> => {
+  const stream = await node.dialProtocol(peer, [...protocols]);
+  try {
+    await writeFrame(stream, encodeRequest(request));
+    return decodeResponse(await readToEnd(stream, FRAME_MAX_BYTES));
+  } finally {
+    if (stream.status === 'open') stream.abort(new Error('request complete'));
+  }
+};

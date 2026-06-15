@@ -1,0 +1,85 @@
+/**
+ * TipFollower — the Phase 1 ingest path.
+ *
+ * Wires inbound gossip to the store: a `%heard-block` is parsed into a
+ * {@link Page}, index-validated, and persisted via {@link BlockStore.acceptBlock}
+ * (which also performs heaviest-chain fork choice). The raw gossip frame
+ * (`jam([%heard-block page])`) is stored as the immutable block body.
+ *
+ * Index-validation that fails structurally (bad version/digest) skips the
+ * block; a missing parent is normal while following the tip without backfill
+ * and is not a failure.
+ */
+
+import type {Validator, ValidationResult} from '../consensus/index.js';
+import type {PeerContext} from '../network/index.js';
+import {
+  gossipKind,
+  parseHeardBlock,
+  parseHeardTx,
+  type HeardTx,
+  type Page,
+} from '../primitives/index.js';
+import type {AcceptResult, BlockStore} from '../storage/index.js';
+
+export interface TipFollowerEvents {
+  /** A valid block was ingested (whether or not it changed the tip). */
+  onBlock?: (page: Page, result: AcceptResult, message: Uint8Array) => void;
+  /** A block failed index validation and was skipped. */
+  onRejected?: (page: Page, validation: ValidationResult) => void;
+  /** A transaction announcement was heard and indexed into the mempool. */
+  onTx?: (tx: HeardTx, isNew: boolean, ctx: PeerContext) => void;
+  /** A gossip frame could not be parsed. */
+  onError?: (err: unknown, ctx: PeerContext) => void;
+}
+
+export class TipFollower {
+  constructor(
+    private readonly store: BlockStore,
+    private readonly validator: Validator,
+    private readonly events: TipFollowerEvents = {},
+  ) {}
+
+  /** Handle one inbound gossip payload (jammed `[%heard-... ...]`). */
+  handleGossip(message: Uint8Array, ctx: PeerContext): void {
+    let kind: ReturnType<typeof gossipKind>;
+    try {
+      kind = gossipKind(message);
+    } catch (err) {
+      this.events.onError?.(err, ctx);
+      return;
+    }
+
+    if (kind === 'heard-tx') {
+      let tx: HeardTx;
+      try {
+        tx = parseHeardTx(message);
+      } catch (err) {
+        this.events.onError?.(err, ctx);
+        return;
+      }
+      const isNew = this.store.putTx(tx.txId, message);
+      this.events.onTx?.(tx, isNew, ctx);
+      return;
+    }
+    if (kind !== 'heard-block') return; // heard-elders / unknown: ignored in Phase 1
+
+    let page: Page;
+    try {
+      page = parseHeardBlock(message);
+    } catch (err) {
+      this.events.onError?.(err, ctx);
+      return;
+    }
+
+    const parent = this.store.getHeader(page.parent);
+    const validation = this.validator.validate(page, parent);
+    if (!validation.ok) {
+      this.events.onRejected?.(page, validation);
+      return;
+    }
+
+    const result = this.store.acceptBlock(page, message);
+    this.events.onBlock?.(page, result, message);
+  }
+}

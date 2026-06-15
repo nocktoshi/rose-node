@@ -1,0 +1,270 @@
+#!/usr/bin/env node
+/**
+ * rose-node — connect to the Nockchain P2P network and index the tip.
+ *
+ * Default: bring up the QUIC swarm, dial the mainnet backbone, and index inbound
+ * `%heard-block` gossip into the Reth-style store (static files + LMDB),
+ * following the heaviest chain by accumulated work. Restarting resumes from the
+ * persisted tip.
+ *
+ * `rose-node verify [--grpc <endpoint>]`: offline chain-consistency check over
+ * the local index, plus an optional cross-check of recent block-ids against the
+ * official node's public v2 gRPC `GetBlocks`.
+ */
+
+import {RpcClient} from '@nockchain/rose-ts';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {log} from '../log.js';
+import {
+  backfill,
+  createRoseNode,
+  crossCheckGrpc,
+  peerBlockFetcher,
+  verifyChain,
+} from '../node/index.js';
+import {
+  startGrpcServer,
+  startGrpcWebServer,
+  type GrpcServerHandle,
+  type GrpcWebServerHandle,
+} from '../grpc-server/index.js';
+import {BlockStore} from '../storage/index.js';
+
+const DATA_DIR = process.env.ROSE_NODE_DATA ?? join(process.cwd(), 'data');
+const STATUS_INTERVAL_MS = 15_000;
+const short = (id: string): string => `…${id.slice(-8)}`;
+const delay = (ms: number): Promise<void> =>
+  new Promise(resolve => setTimeout(resolve, ms));
+
+// Optional explicit bootstrap multiaddrs (comma-separated), bypassing dnsaddr
+// resolution — handy when DNS is flaky or for private networks.
+const bootstrapOverride = process.env.ROSE_NODE_BOOTSTRAP?.split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+const maxMempoolEnv = Number(process.env.ROSE_NODE_MAX_MEMPOOL ?? '');
+const nodeConfig = {
+  dataDir: DATA_DIR,
+  ...(bootstrapOverride?.length ? {bootstrap: bootstrapOverride} : {}),
+  // Strip STARK proofs by default (index-only); set ROSE_NODE_STORE_PROOFS=1 to keep.
+  storeProofs: process.env.ROSE_NODE_STORE_PROOFS === '1',
+  ...(Number.isFinite(maxMempoolEnv) && maxMempoolEnv >= 0
+    ? {maxMempoolTxs: maxMempoolEnv}
+    : {}),
+};
+
+const argValue = (name: string): string | undefined => {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+};
+
+const peerCount = (node: {
+  swarm: {getConnections(): {remotePeer: {toString(): string}}[]};
+}): number =>
+  new Set(node.swarm.getConnections().map(c => c.remotePeer.toString())).size;
+
+const runBackfill = async (): Promise<void> => {
+  const toHeight = BigInt(argValue('--to') ?? '0');
+  const maxArg = Number(argValue('--max') ?? '0');
+  const maxBlocks = maxArg > 0 ? maxArg : undefined;
+
+  const node = await createRoseNode(nodeConfig);
+  const tip = node.store.getTip();
+  if (!tip) {
+    log.error(
+      'No tip in store — run `rose-node` first to follow the tip, then backfill.',
+    );
+    await node.stop();
+    return;
+  }
+  log.info(
+    `Backfilling from tip #${tip.height} down to #${toHeight}` +
+      (maxBlocks ? ` (max ${maxBlocks} blocks)` : ''),
+  );
+  const dialed = await node.start();
+  log.info(`Dialed ${dialed.length} backbone addr(s); waiting for peers…`);
+  for (let i = 0; i < 20 && peerCount(node) < 3; i++) await delay(1000);
+  log.info(`${peerCount(node)} peer(s) connected; starting backfill…`);
+
+  let n = 0;
+  const result = await backfill(node.store, peerBlockFetcher(node.swarm), {
+    toHeight,
+    ...(maxBlocks ? {maxBlocks} : {}),
+    onBlock: page => {
+      n += 1;
+      if (n === 1 || n % 10 === 0) {
+        log.info(
+          `backfilled #${page.height} ${short(page.blockId)} (${n} total)`,
+        );
+      }
+    },
+  });
+  log.info(
+    `Backfill done: stored ${result.stored} (of ${result.requested} requested), ` +
+      `#${result.toHeight}..#${result.fromHeight}; stopped: ${result.stopped}`,
+  );
+  await node.stop();
+};
+
+const runVerify = async (): Promise<void> => {
+  const store = BlockStore.open(DATA_DIR);
+  const result = verifyChain(store);
+  log.info(
+    `chain verify: ${result.ok ? 'OK' : 'ISSUES'} — checked ${result.checked} ` +
+      `block(s) (#${result.fromHeight}..#${result.toHeight})`,
+  );
+  for (const issue of result.issues) log.warn(issue);
+
+  const endpoint = process.env.ROSE_NODE_GRPC ?? argValue('--grpc');
+  if (endpoint) {
+    try {
+      const cc = await crossCheckGrpc(store, new RpcClient(endpoint), 50);
+      log.info(
+        `gRPC cross-check vs ${endpoint}: ${cc.ok ? 'OK' : 'MISMATCH'} — ` +
+          `oracle tip #${cc.oracleHeight}, compared ${cc.compared}, ` +
+          `matched ${cc.matches}, not-yet-local ${cc.missingLocally.length}`,
+      );
+      for (const m of cc.mismatches) {
+        log.error(`#${m.height}: local ${m.local} != oracle ${m.oracle}`);
+      }
+    } catch (err) {
+      log.error(`gRPC cross-check failed: ${String(err)}`);
+    }
+  } else {
+    log.info(
+      '(pass --grpc <endpoint> or set ROSE_NODE_GRPC for the gRPC oracle cross-check)',
+    );
+  }
+  await store.close();
+};
+
+const main = async (): Promise<void> => {
+  if (process.argv.includes('backfill')) {
+    await runBackfill();
+    return;
+  }
+  if (process.argv.includes('verify')) {
+    await runVerify();
+    return;
+  }
+
+  log.info('Starting rose-node (index-only)…');
+
+  let txCount = 0;
+  let firstBlockCaptured = false;
+  const capturePath = process.env.ROSE_NODE_CAPTURE; // optional fixture dump
+
+  const node = await createRoseNode(nodeConfig, {
+    onBlock: (page, result, message) => {
+      const flags = [
+        result.stored ? 'new' : 'dup',
+        result.newTip ? 'TIP' : '',
+        result.reorg ? 'REORG' : '',
+      ]
+        .filter(Boolean)
+        .join(',');
+      log.info(
+        `block #${page.height} ${short(page.blockId)} ` +
+          `parent=${short(page.parent)} work=${page.accumulatedWork} ` +
+          `txs=${page.txIds.length} coinbase=${page.coinbaseRecipients} [${flags}]`,
+      );
+      if (capturePath && !firstBlockCaptured) {
+        writeFileSync(capturePath, message);
+        firstBlockCaptured = true;
+        log.info(`captured first block → ${capturePath}`);
+      }
+    },
+    onTx: (_tx, isNew) => {
+      if (isNew) txCount += 1;
+    },
+    onRejected: (page, validation) => {
+      log.warn(
+        `rejected block #${page.height} ${short(page.blockId)}: ${validation.reason}`,
+      );
+    },
+    onError: err => log.debug(`gossip parse error: ${String(err)}`),
+  });
+
+  log.info(`Local peer id: ${node.swarm.peerId.toString()}`);
+  const resumed = node.store.getTip();
+  if (resumed) {
+    log.info(
+      `Resumed from persisted tip #${resumed.height} ${short(resumed.blockId)}`,
+    );
+  }
+
+  node.swarm.addEventListener('peer:identify', evt => {
+    const reqRes = evt.detail.protocols.filter(p => p.includes('nockchain'));
+    if (reqRes.length > 0) {
+      log.debug(
+        `identify ${short(evt.detail.peerId.toString())}: ${reqRes.join(', ')}`,
+      );
+    }
+  });
+
+  const dialed = await node.start();
+  log.info(`Dialed ${dialed.length} backbone addr(s): ${dialed.join(', ')}`);
+
+  // Optionally serve the public v2 gRPC block API from the index.
+  const grpcPort = Number(
+    argValue('--grpc-port') ?? process.env.ROSE_NODE_GRPC_PORT ?? '',
+  );
+  let grpcServer: GrpcServerHandle | undefined;
+  if (Number.isFinite(grpcPort) && grpcPort > 0) {
+    grpcServer = await startGrpcServer(node.store, {port: grpcPort});
+    log.info(`gRPC NockchainBlockService serving on :${grpcServer.port}`);
+  }
+
+  // Optionally serve grpc-web (browser clients) from the same index.
+  const grpcWebPort = Number(
+    argValue('--grpc-web-port') ?? process.env.ROSE_NODE_GRPC_WEB_PORT ?? '',
+  );
+  let grpcWebServer: GrpcWebServerHandle | undefined;
+  if (Number.isFinite(grpcWebPort) && grpcWebPort > 0) {
+    grpcWebServer = await startGrpcWebServer(node.store, {port: grpcWebPort});
+    log.info(
+      `grpc-web NockchainBlockService serving on :${grpcWebServer.port}`,
+    );
+  }
+
+  const status = setInterval(() => {
+    const conns = node.swarm.getConnections();
+    const peers = new Set(conns.map(c => c.remotePeer.toString())).size;
+    const tip = node.store.getTip();
+    const tipStr = tip
+      ? `tip #${tip.height} ${short(tip.blockId)}`
+      : 'tip none';
+    log.info(
+      `status: ${peers} peer(s), ${tipStr}, ${node.store.txCount()} txs indexed ` +
+        `(+${txCount} new this run)`,
+    );
+  }, STATUS_INTERVAL_MS);
+  status.unref();
+
+  let stopping = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
+    log.info(`Received ${signal}, shutting down…`);
+    clearInterval(status);
+    if (grpcServer) await grpcServer.stop();
+    if (grpcWebServer) await grpcWebServer.stop();
+    await node.stop();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+  const runSecs = Number(process.env.ROSE_NODE_RUN_SECS ?? 0);
+  if (runSecs > 0) {
+    log.info(`Bounded run: will stop after ${runSecs}s.`);
+    setTimeout(() => void shutdown('timeout'), runSecs * 1000).unref();
+  }
+
+  log.info('rose-node running. Indexing tip blocks… (Ctrl-C to stop)');
+};
+
+main().catch((err: unknown) => {
+  log.error('fatal:', err);
+  process.exit(1);
+});

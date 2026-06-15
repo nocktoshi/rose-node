@@ -1,0 +1,13 @@
+{
+  "name": "equix-wasm",
+  "description": "WASM wrapper around the equix proof-of-work crate for rose-node",
+  "version": "0.1.0",
+  "license": "GPL-3.0",
+  "files": [
+    "equix_wasm_bg.wasm",
+    "equix_wasm.js",
+    "equix_wasm.d.ts"
+  ],
+  "main": "equix_wasm.js",
+  "types": "equix_wasm.d.ts"
+}

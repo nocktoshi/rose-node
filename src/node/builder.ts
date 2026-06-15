@@ -1,0 +1,89 @@
+/**
+ * NodeBuilder — wires the modular components (network swarm, storage provider,
+ * consensus validator, ingest pipeline) into a runnable index-only node.
+ *
+ * Mirrors the Reth `NodeBuilder` composition: each component is constructed
+ * behind its interface so it can be swapped (e.g. an `IndexValidator` today for
+ * a kernel-backed `Validator` later).
+ */
+
+import {join} from 'node:path';
+import {IndexValidator, type Validator} from '../consensus/index.js';
+import {
+  createSwarm,
+  dialAddrs,
+  REALNET_BACKBONE_NODES,
+  registerReqRes,
+  resolveBootstrap,
+  type Swarm,
+} from '../network/index.js';
+import {BlockStore} from '../storage/index.js';
+import {TipFollower, type TipFollowerEvents} from './tip-follower.js';
+
+export interface NodeConfig {
+  /** Directory for the block store + node identity. */
+  readonly dataDir: string;
+  /** Bootstrap multiaddrs (default: realnet backbone). */
+  readonly bootstrap?: readonly string[];
+  /** QUIC listen multiaddrs. */
+  readonly listen?: string[];
+  /** Override the consensus validator (default: {@link IndexValidator}). */
+  readonly validator?: Validator;
+  /** Keep full block bodies incl. STARK proofs (default false — strip them). */
+  readonly storeProofs?: boolean;
+  /** Mempool cap (FIFO eviction); 0 = unbounded. */
+  readonly maxMempoolTxs?: number;
+}
+
+export interface RoseNode {
+  readonly swarm: Swarm;
+  readonly store: BlockStore;
+  readonly follower: TipFollower;
+  /** Resolve + dial the bootstrap peers. */
+  start(): Promise<string[]>;
+  /** Stop networking and flush/close the store. */
+  stop(): Promise<void>;
+}
+
+export const createRoseNode = async (
+  config: NodeConfig,
+  events: TipFollowerEvents = {},
+): Promise<RoseNode> => {
+  const store = BlockStore.open(config.dataDir, {
+    ...(config.storeProofs !== undefined
+      ? {storeProofs: config.storeProofs}
+      : {}),
+    ...(config.maxMempoolTxs !== undefined
+      ? {maxMempoolTxs: config.maxMempoolTxs}
+      : {}),
+  });
+  const validator = config.validator ?? new IndexValidator();
+  const follower = new TipFollower(store, validator, events);
+
+  const swarm = await createSwarm({
+    identityPath: join(config.dataDir, 'identity.key'),
+    ...(config.bootstrap ? {bootstrap: config.bootstrap} : {}),
+    ...(config.listen ? {listen: config.listen} : {}),
+  });
+
+  await registerReqRes(swarm, {
+    onGossip: (message, ctx) => follower.handleGossip(message, ctx),
+  });
+
+  const bootstrap = config.bootstrap ?? REALNET_BACKBONE_NODES;
+
+  return {
+    swarm,
+    store,
+    follower,
+    start: async (): Promise<string[]> => {
+      const addrs = await resolveBootstrap(bootstrap);
+      const dialed = await dialAddrs(swarm, addrs);
+      return dialed.map(a => a.toString());
+    },
+    stop: async (): Promise<void> => {
+      await swarm.stop();
+      await store.close();
+    },
+  };
+};

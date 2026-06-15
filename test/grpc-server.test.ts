@@ -1,0 +1,142 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import * as grpc from '@grpc/grpc-js';
+import * as protoLoader from '@grpc/proto-loader';
+import {digestFromBelts, digestToBase58} from '@nockchain/rose-ts/internal';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {dirname, join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import {
+  startGrpcServer,
+  type GrpcServerHandle,
+} from '../src/grpc-server/index.js';
+import type {Page} from '../src/primitives/index.js';
+import {BlockStore} from '../src/storage/index.js';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const PROTO_ROOT = join(here, '..', 'proto');
+
+const mkId = (h: bigint): string =>
+  digestToBase58(digestFromBelts([h, 1n, 2n, 3n, 4n]));
+
+const mkPage = (h: bigint, parent: string, txIds: string[] = []): Page => ({
+  version: 1,
+  blockId: mkId(h),
+  hasPow: true,
+  parent,
+  txIds,
+  coinbaseRecipients: 1,
+  timestamp: 1000n + h,
+  epochCounter: 0n,
+  target: 100n,
+  accumulatedWork: h * 10n + 10n,
+  height: h,
+});
+
+const def = protoLoader.loadSync(
+  join(PROTO_ROOT, 'nockchain/public/v2/nockchain.proto'),
+  {
+    keepCase: true,
+    longs: String,
+    enums: String,
+    defaults: true,
+    oneofs: true,
+    includeDirs: [PROTO_ROOT],
+  },
+);
+const pkg = grpc.loadPackageDefinition(def) as any;
+
+describe('gRPC server — NockchainBlockService.GetBlocks', () => {
+  let dir: string;
+  let store: BlockStore;
+  let handle: GrpcServerHandle;
+  let client: any;
+
+  const getBlocks = (req: unknown): Promise<any> =>
+    new Promise((resolve, reject) =>
+      client.GetBlocks(req, (err: unknown, res: unknown) =>
+        err ? reject(err) : resolve(res),
+      ),
+    );
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'rose-node-grpc-'));
+    store = BlockStore.open(dir);
+    for (let h = 0n; h <= 4n; h++) {
+      const parent = h === 0n ? mkId(1000n) : mkId(h - 1n);
+      const txIds = h === 4n ? [mkId(777n)] : [];
+      store.acceptBlock(
+        mkPage(h, parent, txIds),
+        new TextEncoder().encode(`b${h}`),
+      );
+    }
+    handle = await startGrpcServer(store, {port: 0, host: '127.0.0.1'});
+    client = new pkg.nockchain.public.v2.NockchainBlockService(
+      `127.0.0.1:${handle.port}`,
+      grpc.credentials.createInsecure(),
+    );
+  });
+
+  afterAll(async () => {
+    client?.close();
+    await handle?.stop();
+    await store.close();
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  it('returns blocks descending from the tip with correct fields', async () => {
+    const res = await getBlocks({
+      page: {client_page_items_limit: 10, page_token: ''},
+    });
+    const data = res.blocks;
+    expect(data.current_height).toBe('4');
+    expect(data.blocks.map((b: any) => b.height)).toEqual([
+      '4',
+      '3',
+      '2',
+      '1',
+      '0',
+    ]);
+
+    const top = data.blocks[0];
+    // block_id round-trips to our digest belts [height, 1, 2, 3, 4].
+    expect(top.block_id.belt_1.value).toBe('4');
+    expect(top.block_id.belt_5.value).toBe('4');
+    expect(top.parent.belt_1.value).toBe('3'); // parent is height 3
+    expect(top.timestamp).toBe('1004');
+    expect(top.tx_ids).toEqual([{hash: mkId(777n)}]);
+  });
+
+  it('paginates with a hex-height page token', async () => {
+    const p1 = await getBlocks({
+      page: {client_page_items_limit: 2, page_token: ''},
+    });
+    expect(p1.blocks.blocks.map((b: any) => b.height)).toEqual(['4', '3']);
+    expect(p1.blocks.page.next_page_token).toBe('2'); // (3 - 1) in hex
+
+    const p2 = await getBlocks({
+      page: {
+        client_page_items_limit: 2,
+        page_token: p1.blocks.page.next_page_token,
+      },
+    });
+    expect(p2.blocks.blocks.map((b: any) => b.height)).toEqual(['2', '1']);
+  });
+
+  it('rejects a request without a page', async () => {
+    await expect(getBlocks({})).rejects.toMatchObject({
+      code: grpc.status.INVALID_ARGUMENT,
+    });
+  });
+
+  it('returns UNIMPLEMENTED for GetBlockDetails', async () => {
+    await expect(
+      new Promise((resolve, reject) =>
+        client.GetBlockDetails({height: '4'}, (e: unknown, r: unknown) =>
+          e ? reject(e) : resolve(r),
+        ),
+      ),
+    ).rejects.toMatchObject({code: grpc.status.UNIMPLEMENTED});
+  });
+});

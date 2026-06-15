@@ -1,0 +1,60 @@
+{
+  "name": "@nockchain/rose-node",
+  "version": "0.0.1",
+  "description": "TypeScript Nockchain indexing node (Reth-style) built on @nockchain/rose-ts",
+  "author": "Nocktoshi <nocktoshi@nockchain.net>",
+  "license": "GPL-3.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "proto",
+    "equix-wasm/pkg"
+  ],
+  "bin": {
+    "rose-node": "./dist/bin/rose-node.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "build:wasm": "wasm-pack build equix-wasm --target nodejs --release",
+    "start": "node --experimental-vm-modules dist/bin/rose-node.js",
+    "dev": "tsc && node dist/bin/rose-node.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint",
+    "lint:fix": "eslint --fix"
+  },
+  "dependencies": {
+    "@chainsafe/libp2p-quic": "^2.0.1",
+    "@grpc/grpc-js": "^1.14.4",
+    "@grpc/proto-loader": "^0.7.15",
+    "@libp2p/bootstrap": "^12.0.25",
+    "@libp2p/crypto": "^5.1.20",
+    "@libp2p/identify": "^4.1.8",
+    "@libp2p/kad-dht": "^16.3.3",
+    "@libp2p/ping": "^3.1.7",
+    "@multiformats/multiaddr": "^13.0.3",
+    "@nockchain/rose-ts": "file:../rose-ts",
+    "cborg": "^5.1.1",
+    "libp2p": "^3.3.4",
+    "lmdb": "^3.5.5",
+    "uint8arraylist": "^3.0.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "25.9.3",
+    "eslint": "^10.5.0",
+    "eslint-plugin-prefer-arrow-functions": "^3.9.1",
+    "gts": "^7.0.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.61.0",
+    "vitest": "4.1.8"
+  }
+}
