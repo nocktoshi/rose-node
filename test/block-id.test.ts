@@ -14,7 +14,6 @@ import {
   computeBlockCommitment,
   computeBlockId,
   hashPair,
-  HashProofNotImplementedError,
   hashProof,
   leafHash,
   storedBlockId,
@@ -56,16 +55,9 @@ describe.skipIf(!hasFixture)('computeBlockId — real mainnet block', () => {
     expect(based(computeBlockCommitment(page))).toBe(true);
   });
 
-  it('combines commitment + pow-part deterministically', () => {
-    const fakeProof = () => d(1n, 2n, 3n, 4n, 5n);
-    const id = computeBlockId(page, fakeProof);
-    expect(id).toBe(computeBlockId(page, fakeProof));
-    expect(typeof id).toBe('string');
-  });
-
-  it('throws until hash-proof is implemented (block carries a proof)', () => {
-    expect(() => computeBlockId(page, hashProof)).toThrow(
-      HashProofNotImplementedError,
-    );
+  it('recomputes compute-digest equal to the stored block-id', () => {
+    // Full check: hash-hashable over the commitment + hash-proof over the
+    // real STARK proof reproduces the block's own digest.
+    expect(computeBlockId(page, hashProof)).toBe(storedBlockId(page));
   });
 });

@@ -27,9 +27,10 @@ Verified live against mainnet:
 - **Backfill** — walks parent links down from the tip, fetching ancestor blocks
   via EquiX-PoW'd `BlockByHeight` requests, so the node builds full history below
   where tip-following started.
-- **Verification** — an offline chain-consistency check, plus an optional
-  cross-check of recent block-ids against the official node's public v2 gRPC
-  `GetBlocks` oracle.
+- **Verification** — an offline chain-consistency check; full **block-id
+  recompute** (`compute-digest`, incl. the STARK `hash-proof` transcript —
+  byte-exact against real mainnet blocks); plus an optional cross-check of recent
+  block-ids against the official node's public v2 gRPC `GetBlocks` oracle.
 - **gRPC server** — serves the node's public v2 `NockchainBlockService.GetBlocks`
   from the index, byte-compatible with the real node's protobufs, over both
   standard gRPC (HTTP/2) and **grpc-web + CORS** for browser clients.
@@ -131,21 +132,32 @@ on the canonical chain without disturbing the tip. Resumable across runs.
 
 ```sh
 node dist/bin/rose-node.js verify                    # offline chain-consistency
+node dist/bin/rose-node.js verify --recompute 50     # + recompute block-ids (compute-digest)
 node dist/bin/rose-node.js verify --grpc <endpoint>  # + gRPC oracle cross-check
 ```
 
 `verify` walks the indexed chain checking parent linkage, height succession,
 monotonic accumulated work, canonical alignment, and that each stored body
-round-trips to its block-id. With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches
-recent blocks from the official node's public v2 `GetBlocks` and confirms our
-block-ids match (requires a reachable grpc-web endpoint).
+round-trips to its block-id.
+
+`--recompute [N]` performs the node's `check-digest`: it recomputes each block's
+tip5 `compute-digest` from scratch — the commitment **plus the full STARK
+`hash-proof`** transcript — and asserts it equals the block's claimed id. This
+needs the proof, so run the node with `ROSE_NODE_STORE_PROOFS=1` (stripped
+bodies are skipped).
+
+With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches recent blocks from the
+official node's public v2 `GetBlocks` and confirms our block-ids match
+(requires a reachable grpc-web endpoint).
 
 ## Deferred (kernel-validation phase)
 
-- **Block-id recompute & PoW verification** — `compute-digest` folds the full
-  STARK proof in via `hash-proof`; this is verifier-grade work for the
-  kernel-validation phase. We recompute nothing today and trust the network's
-  PoW (block-ids are read from the page and authenticated by parent linkage).
+- **STARK PoW _validity_** — `verify --recompute` confirms a block's contents
+  hash to its claimed id (integrity / `check-digest`, incl. `hash-proof`), but
+  not that the proof actually satisfies the proof-of-work. Verifying the STARK
+  itself needs the `nock-verifier`.
+- **State transition (STF)** — applying transactions / tracking UTXO state needs
+  the Hoon kernel; required for `GetBlockDetails` coinbase/balance RPCs.
 - **`KernelValidator`** — the Hoon kernel compiled to WASM, poked for true
   PoW/STF validation, behind the existing `consensus/Validator` seam.
 - **Batched/parallel backfill** — backfill currently fetches one block per

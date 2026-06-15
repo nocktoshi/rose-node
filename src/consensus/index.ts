@@ -11,4 +11,6 @@ export {
   leafHash,
 } from './block-id.js';
 export type {HashProofFn} from './block-id.js';
-export {hashProof, HashProofNotImplementedError} from './hash-proof.js';
+export {hashProof} from './hash-proof.js';
+export {verifyBlockId, verifyBlockBody} from './block-verify.js';
+export type {BlockIdResult} from './block-verify.js';

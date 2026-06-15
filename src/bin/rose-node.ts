@@ -16,6 +16,7 @@ import {RpcClient} from '@nockchain/rose-ts';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {log} from '../log.js';
+import {verifyBlockBody} from '../consensus/index.js';
 import {
   backfill,
   createRoseNode,
@@ -114,6 +115,33 @@ const runVerify = async (): Promise<void> => {
       `block(s) (#${result.fromHeight}..#${result.toHeight})`,
   );
   for (const issue of result.issues) log.warn(issue);
+
+  if (process.argv.includes('--recompute')) {
+    const tip = store.getTip();
+    const limit = Number(argValue('--recompute') ?? '20') || 20;
+    let ok = 0;
+    let mismatch = 0;
+    let stripped = 0;
+    if (tip) {
+      for (const {blockId} of store.getCanonicalDescending(tip.height, limit)) {
+        const body = store.getBody(blockId);
+        if (!body) continue;
+        const r = verifyBlockBody(body);
+        if (r.status === 'ok') ok += 1;
+        else if (r.status === 'stripped') stripped += 1;
+        else {
+          mismatch += 1;
+          log.error(
+            `block-id mismatch: stored ${r.stored} != computed ${r.computed}`,
+          );
+        }
+      }
+    }
+    log.info(
+      `block-id recompute: ${ok} ok, ${mismatch} mismatch, ` +
+        `${stripped} stripped/skipped (limit ${limit})`,
+    );
+  }
 
   const endpoint = process.env.ROSE_NODE_GRPC ?? argValue('--grpc');
   if (endpoint) {
