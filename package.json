@@ -41,7 +41,7 @@
     "@libp2p/kad-dht": "^16.3.3",
     "@libp2p/ping": "^3.1.7",
     "@multiformats/multiaddr": "^13.0.3",
-    "@nockchain/rose-ts": "file:../rose-ts",
+    "@nockchain/rose-ts": "0.1.1",
     "cborg": "^5.1.1",
     "libp2p": "^3.3.4",
     "lmdb": "^3.5.5",
