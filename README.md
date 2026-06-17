@@ -171,3 +171,28 @@ official node's public v2 `GetBlocks` and confirms our block-ids match
 - **Batched/parallel backfill** — backfill currently fetches one block per
   PoW'd request; `BlockRangeWithTxs` batches + parallel peers would speed deep
   history sync.
+
+## Upstream P2P parity notes
+
+Three robustness fixes landed in the reference node's P2P state machine
+(`nockchain` `crates/nockchain-libp2p-io/src/p2p_state.rs`). All target failure
+modes specific to its architecture (an async Hoon kernel poked per message, and
+a node that originates gossip/mining), which rose-node's index-only design does
+not have — so there is **no code to port today**. They are recorded here so the
+fixes get pulled in if rose-node ever grows the corresponding capability:
+
+- **Elders-request cooldown** (dampen identical ancestor requests the kernel
+  re-emits on every duplicate-block poke during a reorg). N/A: `backfill` is a
+  sequential loop (one distinct height per awaited iteration) and rose-node
+  ignores `HeardElders`. _Revisit if backfill becomes concurrent / retry-driven._
+- **Processing-claim TTL** (expire leaked in-flight block/tx claims that wedged
+  livenet 2026-06-06 / -06-11). N/A: `TipFollower.handleGossip` is synchronous
+  (parse→validate→persist in one call); dedup is the store's `acceptBlock` /
+  `putTx`, with no in-flight claim set to leak. _Revisit if ingest becomes
+  async/queued._
+- **Suppress outgoing gossip while catching up** (a node behind tip must not
+  originate gossip). N/A: rose-node never originates gossip — it indexes inbound
+  gossip without forwarding, does not mine or submit txs, and answers inbound P2P
+  `Request`s with `Ack{acked:false}` (blocks are served over gRPC, which already
+  reports `current_height` so clients can judge staleness). _Revisit if rose-node
+  ever re-gossips or serves blocks over P2P._
