@@ -11,6 +11,8 @@
  * {@link ./crosscheck.ts} (gRPC v2 oracle).
  */
 
+import {blockWork} from '../consensus/constants.js';
+import {checkTarget, indexChainState} from '../consensus/chain-state.js';
 import {parseHeardBlock} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
 
@@ -45,6 +47,7 @@ export const verifyChain = (
   if (!tip) {
     return {ok: true, checked: 0, fromHeight: 0n, toHeight: 0n, issues};
   }
+  indexChainState(store, tip.height);
 
   let cur = store.getHeader(tip.blockId);
   const toHeight = cur?.height ?? tip.height;
@@ -80,8 +83,23 @@ export const verifyChain = (
       if (cur.height !== parent.height + 1n) {
         issues.push(`${at}: height does not follow parent #${parent.height}`);
       }
-      if (cur.accumulatedWork <= parent.accumulatedWork) {
+      if (cur.puzzle === 'zk' || cur.puzzle === 'ai') {
+        const delta = blockWork(cur.height, cur.puzzle, cur.target);
+        if (cur.accumulatedWork !== parent.accumulatedWork + delta) {
+          issues.push(`${at}: accumulated work does not match puzzle work`);
+        }
+      } else if (cur.accumulatedWork <= parent.accumulatedWork) {
         issues.push(`${at}: accumulated work did not increase over parent`);
+      }
+      if (cur.puzzle === 'zk' || cur.puzzle === 'ai') {
+        const target = checkTarget(store, cur);
+        if (target.status === 'mismatch') {
+          issues.push(
+            `${at}: target ${target.got} != scheduled ${target.expected}`,
+          );
+        } else if (target.status === 'missing-anchor') {
+          issues.push(`${at}: missing ASERT anchor median`);
+        }
       }
     }
     cur = parent;

@@ -21,7 +21,7 @@ import {
   backfill,
   createRoseNode,
   crossCheckGrpc,
-  peerBlockFetcher,
+  peerRangeFetcher,
   verifyChain,
 } from '../node/index.js';
 import {
@@ -31,6 +31,8 @@ import {
   type GrpcWebServerHandle,
 } from '../grpc-server/index.js';
 import {BlockStore} from '../storage/index.js';
+import {startDashboard} from '../dashboard/server.js';
+import {DashboardState} from '../dashboard/state.js';
 
 const DATA_DIR = process.env.ROSE_NODE_DATA ?? join(process.cwd(), 'data');
 const STATUS_INTERVAL_MS = 15_000;
@@ -82,17 +84,33 @@ const runBackfill = async (): Promise<void> => {
     `Backfilling from tip #${tip.height} down to #${toHeight}` +
       (maxBlocks ? ` (max ${maxBlocks} blocks)` : ''),
   );
+  const dash = new DashboardState();
+  const dashboardPort = Number(
+    argValue('--dashboard-port') ??
+      process.env.ROSE_NODE_DASHBOARD_PORT ??
+      '8787',
+  );
+  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  if (Number.isFinite(dashboardPort) && dashboardPort > 0) {
+    dashboard = await startDashboard(node.store, dash, {
+      port: dashboardPort,
+      peers: () => peerCount(node),
+    });
+    log.info(`dashboard http://127.0.0.1:${dashboard.port}`);
+  }
+
   const dialed = await node.start();
   log.info(`Dialed ${dialed.length} backbone addr(s); waiting for peers…`);
   for (let i = 0; i < 20 && peerCount(node) < 3; i++) await delay(1000);
   log.info(`${peerCount(node)} peer(s) connected; starting backfill…`);
 
   let n = 0;
-  const result = await backfill(node.store, peerBlockFetcher(node.swarm), {
+  const result = await backfill(node.store, peerRangeFetcher(node.swarm), {
     toHeight,
     ...(maxBlocks ? {maxBlocks} : {}),
     onBlock: page => {
       n += 1;
+      dash.block(page.height, page.blockId, false);
       if (n === 1 || n % 10 === 0) {
         log.info(
           `backfilled #${page.height} ${short(page.blockId)} (${n} total)`,
@@ -104,6 +122,7 @@ const runBackfill = async (): Promise<void> => {
     `Backfill done: stored ${result.stored} (of ${result.requested} requested), ` +
       `#${result.toHeight}..#${result.fromHeight}; stopped: ${result.stopped}`,
   );
+  if (dashboard) await dashboard.stop();
   await node.stop();
 };
 
@@ -192,9 +211,11 @@ const main = async (): Promise<void> => {
   let txCount = 0;
   let firstBlockCaptured = false;
   const capturePath = process.env.ROSE_NODE_CAPTURE; // optional fixture dump
+  const dash = new DashboardState();
 
   const node = await createRoseNode(nodeConfig, {
     onBlock: (page, result, message) => {
+      dash.block(page.height, page.blockId, result.newTip);
       const flags = [
         result.stored ? 'new' : 'dup',
         result.newTip ? 'TIP' : '',
@@ -214,14 +235,19 @@ const main = async (): Promise<void> => {
       }
     },
     onTx: (_tx, isNew) => {
+      dash.tx(isNew);
       if (isNew) txCount += 1;
     },
     onRejected: (page, validation) => {
+      dash.rejected(page.height, validation.reason);
       log.warn(
         `rejected block #${page.height} ${short(page.blockId)}: ${validation.reason}`,
       );
     },
-    onError: err => log.debug(`gossip parse error: ${String(err)}`),
+    onError: err => {
+      dash.error();
+      log.debug(`gossip parse error: ${String(err)}`);
+    },
   });
 
   log.info(`Local peer id: ${node.swarm.peerId.toString()}`);
@@ -245,6 +271,20 @@ const main = async (): Promise<void> => {
   log.info(`Dialed ${dialed.length} backbone addr(s): ${dialed.join(', ')}`);
 
   // Optionally serve the public v2 gRPC block API from the index.
+  const dashboardPort = Number(
+    argValue('--dashboard-port') ??
+      process.env.ROSE_NODE_DASHBOARD_PORT ??
+      '8787',
+  );
+  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  if (Number.isFinite(dashboardPort) && dashboardPort > 0) {
+    dashboard = await startDashboard(node.store, dash, {
+      port: dashboardPort,
+      peers: () => peerCount(node),
+    });
+    log.info(`dashboard http://127.0.0.1:${dashboard.port}`);
+  }
+
   const grpcPort = Number(
     argValue('--grpc-port') ?? process.env.ROSE_NODE_GRPC_PORT ?? '',
   );
@@ -288,6 +328,7 @@ const main = async (): Promise<void> => {
     clearInterval(status);
     if (grpcServer) await grpcServer.stop();
     if (grpcWebServer) await grpcWebServer.stop();
+    if (dashboard) await dashboard.stop();
     await node.stop();
     process.exit(0);
   };

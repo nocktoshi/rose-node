@@ -25,5 +25,8 @@ export {
   blockByHeightMessage,
   blockRangeWithTxsMessage,
   blockWithTxsByHeightMessage,
+  sendBatchItems,
+  sendBatchRequest,
   sendBlockRequest,
 } from './request.js';
+export type {BatchItem} from './request.js';

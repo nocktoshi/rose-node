@@ -73,7 +73,7 @@ export class TipFollower {
     }
 
     const parent = this.store.getHeader(page.parent);
-    const validation = this.validator.validate(page, parent);
+    const validation = this.validator.validate(page, parent, this.store);
     if (!validation.ok) {
       this.events.onRejected?.(page, validation);
       return;

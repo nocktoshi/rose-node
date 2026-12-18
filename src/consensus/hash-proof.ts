@@ -92,7 +92,7 @@ const leafOfAtom = (v: bigint): DigestBelts =>
   digestFromBelts(hashVarlen([1n, v]));
 
 /** `hash-belts-list`: hash a flat belt list (tip5 varlen). */
-const hashBeltsList = (belts: bigint[]): DigestBelts =>
+export const hashBeltsList = (belts: bigint[]): DigestBelts =>
   digestFromBelts(hashVarlen(belts));
 
 /** `bpoly-to-list`: rip 64-bit belts from `dat`, dropping the sentinel chunk. */
@@ -219,6 +219,74 @@ export const digestToAtom = (digest: DigestBelts): bigint => {
   return acc;
 };
 
-/** `proof-to-pow`: the PoW hash = `digest-to-atom(hash-proof(first 7 objects))`. */
-export const proofToPow = (proof: NounTree): bigint =>
-  digestToAtom(squeezeObjects(proofObjects(proof), POW_ITEMS));
+const ZKPOW_V3 = cord('zkpow-v3');
+const ZKPOW_V5 = cord('zkpow-v5');
+const ZKBLK_V3 = cord('zkblk-v3');
+const ZKBLK_V5 = cord('zkblk-v5');
+
+/** Version atom at the head of a ZK proof noun. */
+export const proofVersionOf = (proof: NounTree): number =>
+  Number(asAtom(asCell(proof)[0]));
+
+const proofTail = (
+  proof: NounTree,
+): {objects: NounTree; hashes: NounTree; readIndex: NounTree} => {
+  const [, afterVersion] = asCell(proof);
+  const [objects, afterObjects] = asCell(afterVersion);
+  const [hashes, readIndex] = asCell(afterObjects);
+  return {objects, hashes, readIndex};
+};
+
+/**
+ * Digest committed by the block id (`hash-proof-for-block`).
+ * `%0`–`%2` are the historical full-proof digest. `%3` domain-separates the
+ * version, hashes, and read index. `%5` hashes only object 0.
+ */
+export const hashProofForBlock = (proof: NounTree): DigestBelts => {
+  const version = proofVersionOf(proof);
+  if (version === 0 || version === 1 || version === 2) return hashProof(proof);
+  const {objects, hashes, readIndex} = proofTail(proof);
+  if (version === 5) {
+    return foldTuple([
+      leafOfAtom(ZKBLK_V5),
+      leafOfAtom(BigInt(version)),
+      squeezeObjects(objects, 1),
+    ]);
+  }
+  if (version === 3) {
+    return foldTuple([
+      leafOfAtom(ZKBLK_V3),
+      leafOfAtom(BigInt(version)),
+      hashProof(proof),
+      nounDigestsHash(hashes),
+      leafHash(readIndex),
+    ]);
+  }
+  throw new Error(`unsupported proof version %${version}`);
+};
+
+/**
+ * `proof-to-pow`. `%0`–`%2` hash the first 7 objects. `%3` wraps that digest
+ * as `%zkpow-v3`. `%5` hashes object 0 and wraps it as `%zkpow-v5`.
+ */
+export const proofToPow = (proof: NounTree): bigint => {
+  const version = proofVersionOf(proof);
+  const limit = version === 5 ? 1 : POW_ITEMS;
+  let digest = squeezeObjects(proofObjects(proof), limit);
+  if (version === 3) digest = hashPair(leafOfAtom(ZKPOW_V3), digest);
+  if (version === 5) digest = hashPair(leafOfAtom(ZKPOW_V5), digest);
+  return digestToAtom(digest);
+};
+
+/** `rip 5` of a jam: little-endian 32-bit limbs, including a short tail. */
+export const rip32 = (bytes: Uint8Array): bigint[] => {
+  const out: bigint[] = [];
+  for (let i = 0; i < bytes.length; i += 4) {
+    let value = 0n;
+    const n = Math.min(4, bytes.length - i);
+    for (let j = 0; j < n; j++)
+      value |= BigInt(bytes[i + j]!) << (8n * BigInt(j));
+    out.push(value);
+  }
+  return out;
+};

@@ -122,5 +122,12 @@ export interface ResponseEnvelope {
   readonly message: Uint8Array;
   readonly txEnvelopes?: readonly BundledTxEnvelope[];
   readonly unincludedTxIds?: readonly string[];
-  readonly rangeBlocks?: readonly unknown[];
+  readonly rangeBlocks?: readonly RangeBlock[];
+}
+
+export interface RangeBlock {
+  readonly blockId: string;
+  readonly blockMessage: Uint8Array;
+  readonly txEnvelopes: readonly BundledTxEnvelope[];
+  readonly unincludedTxIds: readonly string[];
 }

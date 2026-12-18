@@ -78,11 +78,23 @@ const pageFields = (page: NounTree): NounTree[] => {
 };
 
 export interface PowCheckResult {
-  /** ok = puzzle + target valid; no-proof = stripped/absent. */
-  readonly status: 'ok' | 'no-proof' | 'bad-puzzle' | 'bad-target';
+  /**
+   * ok = ZK puzzle + target valid.
+   * ai-unverified = an `%ai-pow` artifact; the block id is checked elsewhere
+   * and the jackpot needs the Rust verifier.
+   * no-proof = stripped/absent.
+   */
+  readonly status:
+    | 'ok'
+    | 'no-proof'
+    | 'bad-puzzle'
+    | 'bad-target'
+    | 'ai-unverified';
   readonly proofHash?: bigint;
   readonly target?: bigint;
 }
+
+const AI_POW = cord('ai-pow');
 
 /** Verify the puzzle-commitment + difficulty-target of a page's proof. */
 export const verifyPow = (page: NounTree): PowCheckResult => {
@@ -90,7 +102,10 @@ export const verifyPow = (page: NounTree): PowCheckResult => {
   const pow = f[2]!;
   if (pow.tag === 'atom') return {status: 'no-proof'};
 
-  const proof = pow.tail; // [~ proof] → proof
+  const proof = pow.tail; // [~ artifact] → artifact
+  if (proof.tag !== 'atom' && asAtom(asCell(proof)[0]) === AI_POW) {
+    return {status: 'ai-unverified', target: mergeBignum(f[8]!)};
+  }
   const objects = asCell(asCell(proof)[1])[0]; // proof.objects
   if (objects.tag === 'atom') return {status: 'bad-puzzle'};
 

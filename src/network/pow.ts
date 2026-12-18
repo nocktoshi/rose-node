@@ -33,6 +33,41 @@ const concatBytes = (parts: Uint8Array[]): Uint8Array => {
   return out;
 };
 
+const DOMAIN = new TextEncoder().encode('nockchain:req-res:gen2:pow:v1');
+
+const u32le = (n: number): Uint8Array => {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, n, true);
+  return bytes;
+};
+
+/**
+ * gen2 `BatchRequest` PoW preimage:
+ * `domain ‖ nonce_le ‖ sender ‖ receiver ‖ canonical items`.
+ */
+export const buildBatchChallenge = (
+  nonce: bigint,
+  sender: PeerId,
+  receiver: PeerId,
+  items: readonly {itemId: number; message: Uint8Array}[],
+): Uint8Array => {
+  const parts: Uint8Array[] = [
+    DOMAIN,
+    u64le(nonce),
+    peerIdBytes(sender),
+    peerIdBytes(receiver),
+    u32le(items.length),
+  ];
+  for (const item of items) {
+    parts.push(
+      u32le(item.itemId),
+      u32le(item.message.byteLength),
+      item.message,
+    );
+  }
+  return concatBytes(parts);
+};
+
 /** gen1 `Request` PoW challenge for a given nonce. */
 export const buildRequestChallenge = (
   nonce: bigint,

@@ -67,13 +67,32 @@ export class StaticFiles {
     this.fd = this.ensureFd(this.segment);
   }
 
+  /**
+   * Append many bodies and fsync once. Locators are valid after return.
+   * A crash mid-write can truncate the segment; callers commit the index
+   * only after this returns.
+   */
+  appendMany(bodies: readonly Uint8Array[]): BodyLocator[] {
+    const locators: BodyLocator[] = [];
+    for (const body of bodies) locators.push(this.appendUnsynced(body));
+    if (this.fd !== null && locators.length > 0) fsyncSync(this.fd);
+    return locators;
+  }
+
   /** Append a body, returning its locator. Durable on return (fsync'd). */
   append(body: Uint8Array): BodyLocator {
+    const locator = this.appendUnsynced(body);
+    if (this.fd !== null) fsyncSync(this.fd);
+    return locator;
+  }
+
+  private appendUnsynced(body: Uint8Array): BodyLocator {
     if (this.fd === null) throw new Error('StaticFiles not open');
     if (
       this.offset > 0 &&
       this.offset + PREFIX_BYTES + body.length > this.maxSegmentBytes
     ) {
+      fsyncSync(this.fd);
       closeSync(this.fd);
       this.segment += 1;
       this.offset = 0;
@@ -89,7 +108,6 @@ export class StaticFiles {
       length: body.length,
     };
     writeSync(this.fd, record, 0, record.length, this.offset);
-    fsyncSync(this.fd);
     this.offset += record.length;
     return locator;
   }

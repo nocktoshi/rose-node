@@ -22,9 +22,15 @@ import {
 import type {PeerId} from '@libp2p/interface';
 import {solvePow} from '../pow/equix.js';
 import type {NockchainResponse} from './messages.js';
-import {buildRequestChallenge} from './pow.js';
+import {buildBatchChallenge, buildRequestChallenge} from './pow.js';
+import {PROTOCOL} from './protocol.js';
 import {sendRequest} from './reqres.js';
 import type {Swarm} from './swarm.js';
+
+export interface BatchItem {
+  readonly itemId: number;
+  readonly message: Uint8Array;
+}
 
 /** A `@tas` cord atom (LSB-first packed bytes). */
 const cord = (s: string): NounTree => {
@@ -99,3 +105,33 @@ export const sendBlockRequest = async (
   }
   return response.message;
 };
+
+/**
+ * Send a gen2 `BatchRequest`. One EquiX proof covers every item. Current peers
+ * answer `BlockByHeight` this way; a gen1 `Request` is no longer on the wire.
+ */
+export const sendBatchItems = async (
+  node: Swarm,
+  peerId: PeerId,
+  items: readonly BatchItem[],
+  timeoutMs = 12_000,
+): Promise<NockchainResponse> => {
+  const {pow, nonce} = solvePow(n =>
+    buildBatchChallenge(n, node.peerId, peerId, items),
+  );
+  return sendRequest(
+    node,
+    peerId,
+    {kind: 'BatchRequest', pow, nonce, items},
+    [PROTOCOL.reqResGen2],
+    timeoutMs,
+  );
+};
+
+/** One-item gen2 batch. */
+export const sendBatchRequest = async (
+  node: Swarm,
+  peerId: PeerId,
+  message: Uint8Array,
+): Promise<NockchainResponse> =>
+  sendBatchItems(node, peerId, [{itemId: 0, message}]);

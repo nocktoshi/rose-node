@@ -55,6 +55,34 @@ describe('grpc-web server — browser client (rose-ts RpcClient)', () => {
     rmSync(dir, {recursive: true, force: true});
   });
 
+  it('serves GetBlockDetails over grpc-web', async () => {
+    const codec = (await import('../src/grpc-server/proto.js'))
+      .blockServiceDefinition.GetBlockDetails as {
+      requestSerialize(value: unknown): Buffer;
+      responseDeserialize(bytes: Buffer): {
+        details?: {height?: string; version?: number};
+      };
+    };
+    const payload = codec.requestSerialize({height: '4'});
+    const frame = Buffer.alloc(5 + payload.length);
+    frame[0] = 0;
+    frame.writeUInt32BE(payload.length, 1);
+    Buffer.from(payload).copy(frame, 5);
+    const res = await fetch(
+      `http://127.0.0.1:${handle.port}/nockchain.public.v2.NockchainBlockService/GetBlockDetails`,
+      {
+        method: 'POST',
+        headers: {'content-type': 'application/grpc-web+proto'},
+        body: frame,
+      },
+    );
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const len = bytes.readUInt32BE(1);
+    const decoded = codec.responseDeserialize(bytes.subarray(5, 5 + len));
+    expect(decoded.details.height).toBe('4');
+    expect(decoded.details.version).toBe(1);
+  });
+
   it('serves GetBlocks over grpc-web', async () => {
     const res = await client.getBlocks(10);
     expect(res.currentHeight).toBe(4n);

@@ -33,6 +33,15 @@ import {
   type NounTree,
 } from '@nockchain/rose-ts/internal';
 
+/** Which puzzle produced a block, when the pow artifact was present to read. */
+export type PuzzleKind = 'zk' | 'ai' | 'none';
+
+export interface CoinbaseEntry {
+  /** Base58 lock hash (v1) or pubkey (v0). */
+  readonly id: string;
+  readonly coins: bigint;
+}
+
 /** Gossip announcement head tags (`[%heard-block page]`, etc.). */
 export type GossipKind = 'heard-block' | 'heard-tx' | 'heard-elders';
 
@@ -50,8 +59,19 @@ export interface Page {
   readonly version: number;
   /** tip5 block-id (base58) — the trusted, network-validated identifier. */
   readonly blockId: string;
-  /** Whether a proof-of-work proof is attached (`pow` is `[~ proof]`). */
+  /** Whether a proof-of-work artifact is attached (`pow` is `[~ artifact]`). */
   readonly hasPow: boolean;
+  /**
+   * Puzzle named by the pow artifact. Omitted on synthetic pages that never
+   * passed through {@link parsePage}; those skip the exact work and version gates.
+   */
+  readonly puzzle?: PuzzleKind;
+  /** `%4` for AI-PoW, otherwise the ZK proof version. Null when `pow` is `~`. */
+  readonly proofVersion?: number | null;
+  /** Decoded coinbase outputs. Empty when the map is empty. */
+  readonly coinbase?: readonly CoinbaseEntry[];
+  /** Jammed page message (field 11). */
+  readonly msg?: Uint8Array;
   /** Parent block-id (base58). */
   readonly parent: string;
   /** Included transaction ids (base58), in treap traversal order. */
@@ -76,6 +96,14 @@ export interface Page {
 }
 
 const BN_CORD = 0x6e62n; // %bn — head tag of a bignum noun.
+
+const cord = (s: string): bigint => {
+  let packed = 0n;
+  for (let i = s.length - 1; i >= 0; i--)
+    packed = (packed << 8n) | BigInt(s.charCodeAt(i));
+  return packed;
+};
+const AI_POW = cord('ai-pow');
 
 const asAtom = (n: NounTree): bigint => {
   if (n.tag !== 'atom') throw new TypeError('expected atom, got cell');
@@ -167,24 +195,51 @@ export const parsePage = (page: NounTree): Page => {
   const ids: string[] = [];
   walkZtree(txIds!, item => ids.push(digestToId(item)));
 
-  let coinbaseRecipients = 0;
-  walkZtree(coinbase!, () => {
-    coinbaseRecipients += 1;
+  const coinbaseEntries: CoinbaseEntry[] = [];
+  walkZtree(coinbase!, item => {
+    if (item.tag === 'atom') return;
+    const [key, val] = asCell(item);
+    coinbaseEntries.push({id: entryId(key), coins: asAtom(val)});
   });
+  const classified = classifyPow(pow!);
 
   return {
     version: Number(asAtom(version!)),
     blockId: digestToId(digest!),
     hasPow: pow!.tag !== 'atom',
+    puzzle: classified.puzzle,
+    proofVersion: classified.proofVersion,
     parent: digestToId(parent!),
     txIds: ids,
-    coinbaseRecipients,
+    coinbaseRecipients: coinbaseEntries.length,
+    coinbase: coinbaseEntries,
     timestamp: asAtom(timestamp!),
     epochCounter: asAtom(epochCounter!),
     target: mergeBignum(target!),
     accumulatedWork: mergeBignum(accumulatedWork!),
     height: asAtom(height!),
+    msg: jamTree(tupleFields(page, 12)[11]!),
   };
+};
+
+const entryId = (key: NounTree): string => {
+  try {
+    return digestToId(key);
+  } catch {
+    return key.tag === 'atom' ? asAtom(key).toString(16) : 'unknown';
+  }
+};
+
+/** `(unit pow-artifact)` → puzzle kind and proof version. */
+export const classifyPow = (
+  pow: NounTree,
+): {puzzle: PuzzleKind; proofVersion: number | null} => {
+  if (pow.tag === 'atom') return {puzzle: 'none', proofVersion: null};
+  const artifact = pow.tail;
+  if (artifact.tag === 'atom') return {puzzle: 'zk', proofVersion: null};
+  const head = asAtom(artifact.head);
+  if (head === AI_POW) return {puzzle: 'ai', proofVersion: 4};
+  return {puzzle: 'zk', proofVersion: Number(head)};
 };
 
 /** Read the head tag of a gossip message (`%heard-block`, etc.). */

@@ -25,14 +25,18 @@
  */
 
 import {
+  atom,
   digestFromBelts,
   digestToBase58,
   hashFixed,
   hashNounWholeBelts,
   hashVarlen,
+  jamTree,
+  UBig,
   type DigestBelts,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
+import {hashBeltsList, hashProofForBlock, rip32} from './hash-proof.js';
 
 const asAtom = (n: NounTree): bigint => {
   if (n.tag !== 'atom') throw new TypeError('expected atom, got cell');
@@ -134,20 +138,85 @@ export const computeBlockCommitment = (page: NounTree): DigestBelts => {
   ]);
 };
 
+const cordAtom = (s: string): bigint => {
+  let v = 0n;
+  for (let i = s.length - 1; i >= 0; i--)
+    v = (v << 8n) | BigInt(s.charCodeAt(i));
+  return v;
+};
+const AI_POW = cordAtom('ai-pow');
+const BYTES = cordAtom('bytes');
+const AI_POW_MAX_NONCE = 1_048_576n;
+const AI_POW_MAX_CERT = 150_000n;
+const AI_POW_MAX_JAM = 4_194_304;
+
+const atomBytes = (value: bigint): number => {
+  let n = 0;
+  let x = value;
+  while (x > 0n) {
+    n += 1;
+    x >>= 8n;
+  }
+  return n;
+};
+
+/** Cheap shape check from `ai-pow-artifact-resource-ok`. */
+const aiResourceOk = (artifact: NounTree): boolean => {
+  if (artifact.tag === 'atom') return false;
+  const [tag, tail] = asCell(artifact);
+  if (asAtom(tag) !== AI_POW || tail.tag === 'atom') return false;
+  const [nonce, cert] = asCell(tail);
+  if (nonce.tag === 'atom') return false;
+  const [lenNode, dataNode] = asCell(nonce);
+  const len = asAtom(lenNode);
+  if (len === 0n || len > AI_POW_MAX_NONCE) return false;
+  if (dataNode.tag !== 'atom') return false;
+  if (BigInt(atomBytes(asAtom(dataNode))) > len) return false;
+  return certHasCompact(cert);
+};
+
+const certHasCompact = (cert: NounTree): boolean => {
+  let cur = cert;
+  for (let i = 0; i < 6; i++) {
+    if (cur.tag === 'atom') return false;
+    cur = asCell(cur)[1];
+  }
+  if (cur.tag === 'atom') return false;
+  const [btag, rest] = asCell(cur);
+  if (asAtom(btag) !== BYTES || rest.tag === 'atom') return false;
+  const [clen, cdata] = asCell(rest);
+  const len = asAtom(clen);
+  if (cdata.tag !== 'atom') return false;
+  return len < AI_POW_MAX_CERT && BigInt(atomBytes(asAtom(cdata))) <= len;
+};
+
+/** Pow half of the block id. Historical `%0`–`%2` proofs match `hash-proof`. */
+const powDigest = (pow: NounTree): DigestBelts => {
+  if (pow.tag === 'atom') return leafHash(pow);
+  const artifact = asCell(pow)[1];
+  if (artifact.tag !== 'atom' && asAtom(asCell(artifact)[0]) === AI_POW) {
+    const tag = leafHash(atom(UBig.from(AI_POW)));
+    if (!aiResourceOk(artifact)) return hashPair(tag, LEAF_NIL);
+    const jammed = jamTree(artifact);
+    if (jammed.byteLength > AI_POW_MAX_JAM) return hashPair(tag, LEAF_NIL);
+    return hashPair(tag, hashBeltsList(rip32(jammed)));
+  }
+  return hashPair(LEAF_NIL, hashProofForBlock(artifact));
+};
+
 /**
- * Recompute the block-id of a page noun. `hashProof` computes `hash-proof` over
- * the STARK proof; it is only invoked for blocks that carry a proof.
+ * Recompute the block-id of a page noun. `hashProof` is accepted so existing
+ * callers keep compiling; the versioned digest is {@link hashProofForBlock}.
  */
 export const computeBlockIdBelts = (
   page: NounTree,
   hashProof: HashProofFn,
 ): DigestBelts => {
-  const pow = pageFields(page)[2]!;
-  const powPart =
-    pow.tag === 'atom'
-      ? leafHash(pow) // pow=~  → leaf+~
-      : hashPair(LEAF_NIL, hashProof(asCell(pow)[1])); // [leaf+~ hash+(hash-proof proof)]
-  return hashPair(powPart, computeBlockCommitment(page));
+  void hashProof;
+  return hashPair(
+    powDigest(pageFields(page)[2]!),
+    computeBlockCommitment(page),
+  );
 };
 
 export const computeBlockId = (

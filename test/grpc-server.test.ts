@@ -130,13 +130,58 @@ describe('gRPC server — NockchainBlockService.GetBlocks', () => {
     });
   });
 
-  it('returns UNIMPLEMENTED for GetBlockDetails', async () => {
-    await expect(
-      new Promise((resolve, reject) =>
-        client.GetBlockDetails({height: '4'}, (e: unknown, r: unknown) =>
-          e ? reject(e) : resolve(r),
-        ),
+  it('serves GetBlockDetails from the header', async () => {
+    const res: any = await new Promise((resolve, reject) =>
+      client.GetBlockDetails({height: '4'}, (e: unknown, r: unknown) =>
+        e ? reject(e) : resolve(r),
       ),
-    ).rejects.toMatchObject({code: grpc.status.UNIMPLEMENTED});
+    );
+    expect(res.details.height).toBe('4');
+    expect(res.details.version).toBe(1);
+    expect(res.details.tx_count).toBe(1);
+    expect(res.details.tx_ids).toEqual([{hash: mkId(777n)}]);
+  });
+
+  it('serves a transaction that was applied into the index', async () => {
+    const txId = mkId(42n);
+    store.applyNoteDelta(mkId(4n), {spent: [], created: []}, [
+      {
+        txId,
+        blockId: mkId(4n),
+        height: '4',
+        timestamp: '1004',
+        version: 1,
+        sizeBytes: 32,
+        totalInput: '1000',
+        totalOutput: '744',
+        fee: '256',
+        inputs: [
+          {
+            noteName: 'in',
+            amount: '1000',
+            sourceTx: 'coinbase',
+            coinbase: true,
+            signers: ['pk'],
+          },
+        ],
+        outputs: [{noteName: 'out', amount: '744', lockSummary: 'pkh'}],
+      },
+    ]);
+    const block: any = await new Promise((resolve, reject) =>
+      client.GetTransactionBlock(
+        {tx_id: {hash: txId}},
+        (e: unknown, r: unknown) => (e ? reject(e) : resolve(r)),
+      ),
+    );
+    expect(block.block.height).toBe('4');
+    const details: any = await new Promise((resolve, reject) =>
+      client.GetTransactionDetails(
+        {tx_id: {hash: txId}},
+        (e: unknown, r: unknown) => (e ? reject(e) : resolve(r)),
+      ),
+    );
+    expect(details.details.fee.value).toBe('256');
+    expect(details.details.inputs[0].signer_pubkey_b58).toEqual(['pk']);
+    expect(details.details.outputs[0].lock_summary).toBe('pkh');
   });
 });

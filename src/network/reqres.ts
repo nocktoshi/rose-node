@@ -131,12 +131,46 @@ export const sendRequest = async (
   peer: PeerId | Multiaddr | Multiaddr[],
   request: NockchainRequest,
   protocols: readonly string[] = REQ_RES_PROTOCOLS,
+  timeoutMs = 12_000,
 ): Promise<NockchainResponse> => {
-  const stream = await node.dialProtocol(peer, [...protocols]);
+  let stream: Stream | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+  const abort = (err: Error): void => {
+    if (stream && stream.status === 'open') stream.abort(err);
+  };
   try {
-    await writeFrame(stream, encodeRequest(request));
-    return decodeResponse(await readToEnd(stream, FRAME_MAX_BYTES));
+    return await new Promise<NockchainResponse>((resolve, reject) => {
+      const finish = (settle: () => void): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        settle();
+      };
+      timer = setTimeout(() => {
+        const err = new Error(`request timed out after ${timeoutMs}ms`);
+        abort(err);
+        finish(() => reject(err));
+      }, timeoutMs);
+      void (async () => {
+        try {
+          stream = await node.dialProtocol(peer, [...protocols]);
+          await writeFrame(stream, encodeRequest(request));
+          const bytes = await readToEnd(stream, FRAME_MAX_BYTES);
+          if (bytes.byteLength === 0) throw new Error('empty response');
+          const decoded = decodeResponse(bytes);
+          finish(() => resolve(decoded));
+        } catch (err) {
+          finish(() =>
+            reject(err instanceof Error ? err : new Error(String(err))),
+          );
+        }
+      })();
+    });
   } finally {
-    if (stream.status === 'open') stream.abort(new Error('request complete'));
+    if (timer) clearTimeout(timer);
+    if (stream && stream.status === 'open') {
+      stream.abort(new Error('request complete'));
+    }
   }
 };

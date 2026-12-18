@@ -1,5 +1,5 @@
 /**
- * Block store / Provider (Reth "Provider" over MDBX + static files).
+ * Block store / Provider (Reth-style provider over LMDB + static files).
  *
  * Immutable block bodies live in append-only {@link StaticFiles}; an embedded
  * LMDB key-value store holds the consensus index:
@@ -17,7 +17,12 @@
 
 import {open, type Database, type RootDatabase} from 'lmdb';
 import {join} from 'node:path';
-import {stripPageProof, type Page} from '../primitives/page.js';
+import type {TxRecord} from '../consensus/tx/record.js';
+import {
+  stripPageProof,
+  type Page,
+  type PuzzleKind,
+} from '../primitives/page.js';
 import {StaticFiles, type BodyLocator} from './static-files.js';
 
 /** Default mempool cap (~600B/tx → ~30 MB at the default). */
@@ -49,6 +54,17 @@ export interface Header {
   readonly txCount: number;
   readonly txIds: readonly string[];
   readonly coinbaseRecipients: number;
+  /** Absent on databases written before puzzle classification. */
+  readonly puzzle?: PuzzleKind | 'unknown';
+  readonly proofVersion?: number | null;
+  /** Median-of-11 timestamp, decimal. Absent until this block was indexed with ancestors. */
+  readonly median?: string;
+  readonly zkCount?: number;
+  readonly aiCount?: number;
+  readonly zkHead?: string | null;
+  readonly aiHead?: string | null;
+  readonly zkAnchorMedian?: string | null;
+  readonly aiAnchorMedian?: string | null;
 }
 
 export interface Tip {
@@ -80,7 +96,31 @@ interface StoredHeader {
   txCount: number;
   txIds: string[];
   coinbaseRecipients: number;
+  puzzle?: PuzzleKind | 'unknown';
+  proofVersion?: number | null;
+  median?: string;
+  zkCount?: number;
+  aiCount?: number;
+  zkHead?: string | null;
+  aiHead?: string | null;
+  zkAnchorMedian?: string | null;
+  aiAnchorMedian?: string | null;
 }
+export interface NoteRecord {
+  readonly name: string;
+  readonly assets: string;
+  readonly origin: string;
+  readonly lockFirst: string;
+  readonly parentHash: string;
+  readonly coinbase: boolean;
+  readonly sourceTx: string;
+}
+
+export interface NoteDelta {
+  readonly spent: readonly string[];
+  readonly created: readonly NoteRecord[];
+}
+
 interface StoredTip {
   blockId: string;
   height: string;
@@ -100,6 +140,8 @@ const headerFromPage = (page: Page): Header => ({
   txCount: page.txIds.length,
   txIds: page.txIds,
   coinbaseRecipients: page.coinbaseRecipients,
+  puzzle: page.puzzle,
+  proofVersion: page.proofVersion,
 });
 
 const encodeHeader = (h: Header): StoredHeader => ({
@@ -115,6 +157,15 @@ const encodeHeader = (h: Header): StoredHeader => ({
   txCount: h.txCount,
   txIds: [...h.txIds],
   coinbaseRecipients: h.coinbaseRecipients,
+  puzzle: h.puzzle,
+  proofVersion: h.proofVersion,
+  median: h.median,
+  zkCount: h.zkCount,
+  aiCount: h.aiCount,
+  zkHead: h.zkHead,
+  aiHead: h.aiHead,
+  zkAnchorMedian: h.zkAnchorMedian,
+  aiAnchorMedian: h.aiAnchorMedian,
 });
 
 const decodeHeader = (s: StoredHeader): Header => ({
@@ -130,6 +181,15 @@ const decodeHeader = (s: StoredHeader): Header => ({
   txCount: s.txCount,
   txIds: s.txIds ?? [],
   coinbaseRecipients: s.coinbaseRecipients,
+  puzzle: s.puzzle ?? 'unknown',
+  proofVersion: s.proofVersion,
+  median: s.median,
+  zkCount: s.zkCount,
+  aiCount: s.aiCount,
+  zkHead: s.zkHead,
+  aiHead: s.aiHead,
+  zkAnchorMedian: s.zkAnchorMedian,
+  aiAnchorMedian: s.aiAnchorMedian,
 });
 
 export class BlockStore {
@@ -144,6 +204,10 @@ export class BlockStore {
     private readonly meta: Database<StoredTip, string>,
     private readonly txs: Database<Uint8Array, string>,
     private readonly txOrder: Database<string, number>,
+    private readonly notes: Database<NoteRecord, string>,
+    private readonly noteDeltas: Database<NoteDelta, string>,
+    private readonly txRecords: Database<TxRecord, string>,
+    private readonly txBlocks: Database<string, string>,
     private readonly bodies: StaticFiles,
     private readonly storeProofs: boolean,
     private readonly maxMempoolTxs: number,
@@ -162,6 +226,10 @@ export class BlockStore {
       encoding: 'binary',
     });
     const txOrder = env.openDB<string, number>({name: 'tx_order'});
+    const notes = env.openDB<NoteRecord, string>({name: 'notes'});
+    const noteDeltas = env.openDB<NoteDelta, string>({name: 'note_deltas'});
+    const txRecords = env.openDB<TxRecord, string>({name: 'tx_records'});
+    const txBlocks = env.openDB<string, string>({name: 'tx_blocks'});
     const bodies = new StaticFiles(join(dir, 'static'));
     bodies.open();
 
@@ -173,6 +241,10 @@ export class BlockStore {
       meta,
       txs,
       txOrder,
+      notes,
+      noteDeltas,
+      txRecords,
+      txBlocks,
       bodies,
       options.storeProofs ?? false,
       options.maxMempoolTxs ?? DEFAULT_MAX_MEMPOOL_TXS,
@@ -189,6 +261,11 @@ export class BlockStore {
   getHeader(blockId: string): Header | undefined {
     const stored = this.headers.get(blockId);
     return stored ? decodeHeader(stored) : undefined;
+  }
+
+  /** Replace a header already in the index (chain-state backfill). */
+  putHeader(header: Header): void {
+    void this.headers.put(header.blockId, encodeHeader(header));
   }
 
   /** Raw jammed page body, or undefined if unknown. */
@@ -301,6 +378,32 @@ export class BlockStore {
     return false;
   }
 
+  /**
+   * Store a contiguous window of ancestors. One fsync, then one LMDB
+   * transaction. Returns how many blocks were new.
+   */
+  putBlockRange(blocks: readonly {page: Page; body: Uint8Array}[]): number {
+    const fresh = blocks.filter(block => !this.has(block.page.blockId));
+    if (fresh.length === 0) return 0;
+    const bodies = fresh.map(block =>
+      this.storeProofs ? block.body : stripPageProof(block.body),
+    );
+    const locators = this.bodies.appendMany(bodies);
+    this.env.transactionSync(() => {
+      fresh.forEach((block, i) => {
+        const locator = locators[i];
+        if (!locator) return;
+        void this.headers.put(
+          block.page.blockId,
+          encodeHeader(headerFromPage(block.page)),
+        );
+        void this.locators.put(block.page.blockId, locator);
+        void this.canonical.put(Number(block.page.height), block.page.blockId);
+      });
+    });
+    return fresh.length;
+  }
+
   /** Map a height to a block-id on the canonical chain. */
   setCanonical(height: bigint, blockId: string): void {
     this.env.transactionSync(() => {
@@ -343,6 +446,82 @@ export class BlockStore {
       const parent: Header | undefined = this.getHeader(cur.parent);
       if (!parent) break; // tip-following: parent not (yet) stored
       cur = parent;
+    }
+  }
+
+  getNote(name: string): NoteRecord | undefined {
+    return this.notes.get(name);
+  }
+
+  getTxRecord(txId: string): TxRecord | undefined {
+    return this.txRecords.get(txId);
+  }
+
+  getTxBlock(txId: string): string | undefined {
+    return this.txBlocks.get(txId);
+  }
+
+  /**
+   * Apply a block's note delta and remember the decoded transactions.
+   * Idempotent per block id. Caller has already checked the spends.
+   */
+  indexTransactions(records: readonly TxRecord[]): void {
+    this.env.transactionSync(() => {
+      for (const record of records) {
+        void this.txRecords.put(record.txId, record);
+        if (record.blockId) void this.txBlocks.put(record.txId, record.blockId);
+      }
+    });
+  }
+
+  applyNoteDelta(
+    blockId: string,
+    delta: NoteDelta,
+    records: readonly TxRecord[],
+  ): void {
+    if (this.noteDeltas.get(blockId)) return;
+    this.env.transactionSync(() => {
+      void this.noteDeltas.put(blockId, {
+        spent: [...delta.spent],
+        created: delta.created.map(note => ({...note})),
+      });
+      for (const name of delta.spent) void this.notes.remove(name);
+      for (const note of delta.created)
+        void this.notes.put(note.name, {...note});
+      for (const record of records) {
+        void this.txRecords.put(record.txId, record);
+        if (record.blockId) void this.txBlocks.put(record.txId, record.blockId);
+      }
+    });
+  }
+
+  undoNoteDelta(blockId: string): void {
+    const delta = this.noteDeltas.get(blockId);
+    if (!delta) return;
+    this.env.transactionSync(() => {
+      for (const note of delta.created) {
+        void this.notes.remove(note.name);
+      }
+      for (const {key, value} of this.txRecords.getRange()) {
+        if (value.blockId === blockId) {
+          void this.txRecords.remove(key);
+          void this.txBlocks.remove(key);
+        }
+      }
+      void this.noteDeltas.remove(blockId);
+    });
+    for (const name of delta.spent) this.restoreNote(name);
+  }
+
+  /** Find a created note in any remaining delta and put it back. */
+  private restoreNote(name: string): void {
+    for (const blockId of this.noteDeltas.getKeys()) {
+      const delta = this.noteDeltas.get(blockId);
+      const note = delta?.created.find(item => item.name === name);
+      if (note) {
+        void this.notes.put(name, {...note});
+        return;
+      }
     }
   }
 

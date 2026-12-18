@@ -4,9 +4,8 @@
  * libp2p `/dnsaddr/<host>` entries are resolved by looking up the TXT records
  * at `_dnsaddr.<host>` and following `dnsaddr=` values, which may themselves be
  * further `/dnsaddr/...` indirections, until concrete transport multiaddrs
- * remain. The Nockchain backbone chains
- * `/dnsaddr/nockchain-backbone.zorp.io` → `/dnsaddr/public.nockblocks.com` →
- * `/ip4/.../udp/.../quic-v1`.
+ * remain. The realnet backbone mixes those names with direct
+ * `/ip4/.../udp/.../quic-v1` addresses.
  */
 
 import {promises as dns} from 'node:dns';

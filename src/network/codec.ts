@@ -223,7 +223,21 @@ const decodeEnvelope = (v: unknown): ResponseEnvelope => {
   if (m.unincluded_tx_ids != null) {
     env.unincludedTxIds = (m.unincluded_tx_ids as unknown[]).map(asString);
   }
-  if (m.range_blocks != null) env.rangeBlocks = m.range_blocks as unknown[];
+  if (m.range_blocks != null) {
+    env.rangeBlocks = (m.range_blocks as CborMap[]).map(block => ({
+      blockId: asString(block.block_id),
+      blockMessage: asBytes(block.block_message),
+      txEnvelopes: ((block.tx_envelopes as CborMap[] | undefined) ?? []).map(
+        tx => ({
+          txId: asString(tx.tx_id),
+          message: asBytes(tx.message),
+        }),
+      ),
+      unincludedTxIds: (
+        (block.unincluded_tx_ids as unknown[] | undefined) ?? []
+      ).map(asString),
+    }));
+  }
   return env;
 };
 

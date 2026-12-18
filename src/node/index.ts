@@ -12,10 +12,11 @@ export type {
   CrossCheckMismatch,
   CrossCheckResult,
 } from './crosscheck.js';
-export {backfill, peerBlockFetcher} from './backfill.js';
+export {backfill, peerBlockFetcher, peerRangeFetcher} from './backfill.js';
 export type {
   BackfilledBlock,
   BackfillOptions,
   BackfillResult,
   BlockFetcher,
+  RangeFetcher,
 } from './backfill.js';

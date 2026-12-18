@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo.svg" alt="rose-node" width="640">
+</picture>
+
 # @nockchain/rose-node
 
 A **Reth-style, index-only Nockchain node** in TypeScript, built on
@@ -31,9 +36,11 @@ Verified live against mainnet:
   recompute** (`compute-digest`, incl. the STARK `hash-proof` transcript —
   byte-exact against real mainnet blocks); plus an optional cross-check of recent
   block-ids against the official node's public v2 gRPC `GetBlocks` oracle.
-- **gRPC server** — serves the node's public v2 `NockchainBlockService.GetBlocks`
-  from the index, byte-compatible with the real node's protobufs, over both
-  standard gRPC (HTTP/2) and **grpc-web + CORS** for browser clients.
+- **gRPC server** — serves the node's public v2 `NockchainBlockService`
+  (`GetBlocks`, `GetBlockDetails`, `GetTransactionBlock`,
+  `GetTransactionDetails`) from the index, byte-compatible with the real
+  node's protobufs, over both standard gRPC (HTTP/2) and **grpc-web + CORS**
+  for browser clients.
 
 ## Architecture (modular, Reth-style)
 
@@ -54,7 +61,7 @@ captured mainnet block.
 
 ## Run
 
-Requires Node 24 (`.nvmrc`).
+Requires Node 26 LTS (`.nvmrc`, currently 26.15.1).
 
 ```sh
 npm install
@@ -69,13 +76,15 @@ Environment:
 - `ROSE_NODE_DATA` — data directory (default `./data`).
 - `ROSE_NODE_RUN_SECS` — stop after N seconds (bounded runs / CI).
 - `ROSE_NODE_BOOTSTRAP` — comma-separated multiaddrs to use instead of the
-  dnsaddr backbone (handy when DNS is flaky or for private nets).
+  default backbone (handy when DNS is flaky or for private nets).
 - `ROSE_NODE_STORE_PROOFS=1` — keep full block bodies including the STARK
   proof (~116 KB/block). Default strips the proof (~300 B/block, ~400× smaller),
   keeping the block-id intact — index-only, but no self-validation / re-serving.
 - `ROSE_NODE_MAX_MEMPOOL` — cap on indexed transactions (FIFO eviction;
   default 50,000, `0` = unbounded).
 - `ROSE_NODE_DEBUG=1` — verbose logging.
+- `ROSE_NODE_DASHBOARD_PORT` — status page (default `8787`, `0` disables).
+  Open `http://127.0.0.1:8787` for tip height, backfill progress, gossip, memory, and CPU.
 
 ### Serve the gRPC block API
 
@@ -89,12 +98,14 @@ node dist/bin/rose-node.js --grpc-port 50051 --grpc-web-port 8080
 ```
 
 Exposes the node's public v2 `NockchainBlockService`. `GetBlocks` is served
-faithfully from the index (descending pages, hex-height page tokens,
-`current_height` = tip, real block-ids). The other RPCs (`GetBlockDetails`,
-`GetTransactionBlock`, `GetTransactionDetails`) return `UNIMPLEMENTED` — they
-need page data (coinbase split, msg) or chain state (UTXOs) the index does not
-hold. Env equivalents: `ROSE_NODE_GRPC_PORT`, `ROSE_NODE_GRPC_WEB_PORT`,
-`ROSE_NODE_CORS_ORIGIN` (default `*`).
+from the index (descending pages, hex-height page tokens, `current_height` =
+tip, real block-ids). `GetBlockDetails` adds the decoded coinbase split and
+page message. `GetTransactionBlock` and `GetTransactionDetails` read the
+transaction index written when a block's transactions are applied. Wallet and
+metrics RPCs stay unimplemented. Env equivalents: `ROSE_NODE_GRPC_PORT`,
+`ROSE_NODE_GRPC_WEB_PORT`, `ROSE_NODE_CORS_ORIGIN` (default `*`).
+`ROSE_NODE_SKIP_CHECKPOINTS=1` turns off the realnet block-id pins for heights
+126,000–154,499.
 
 A browser client points at the grpc-web port:
 
@@ -111,10 +122,18 @@ const {blocks} = await client.getBlocks({page: {clientPageItemsLimit: 50}});
 
 ### Storage footprint
 
-A fully-indexed node (genesis→tip, ~87k blocks) is **~100–150 MB** with the
-default proof-stripping (measured ~300 B/block + ~0.7 KB/block LMDB index), vs
-**~10 GB** with `ROSE_NODE_STORE_PROOFS=1` (~116 KB/block, needed only for a
-validating or block-serving node). The mempool is bounded independently.
+At height 202,505 (2026-12-18) a proof-stripped full index is about **0.5–0.7 GB**.
+Stripped bodies are still ~300 B/block and the header index about 0.7 KB/block,
+together roughly 200 MB for the chain. The note set is the rest. Nockscan reports
+173,794 unspent notes at that height, about **50–120 MB** live. Keeping each
+block's undo delta keeps every note ever created, on the order of 500,000 notes,
+**200–400 MB** including the live copy, and that archive grows by about 1 MB a
+day. The transaction index is a thin record per transaction and is small beside
+the notes.
+
+`ROSE_NODE_STORE_PROOFS=1` keeps the proof (~116 KB/block), about **23 GB** at
+this height, and is only needed for a validating or block-serving node. The
+mempool is bounded independently.
 
 ### Backfill
 
@@ -124,9 +143,10 @@ node dist/bin/rose-node.js backfill --to 80000  # backfill down to height 80000
 ```
 
 Backfill needs an existing tip (run the node first). It walks parent links
-downward, requesting each ancestor with an EquiX proof-of-work, validates the
-returned block-id against the expected parent (rejecting forks), and stores it
-on the canonical chain without disturbing the tip. Resumable across runs.
+downward in windows of 8 blocks. Each window is one gen2 `BlockByHeight` batch
+(one EquiX proof), with up to three windows in flight across peers. A window is
+stored only when its parent links match, with one file sync and one LMDB
+transaction. Resumable across runs.
 
 ### Verify
 
@@ -146,13 +166,14 @@ round-trips to its block-id.
 - **block-id** — recompute each block's tip5 `compute-digest` from scratch (the
   commitment **plus the full STARK `hash-proof`** transcript) and assert it
   equals the block's claimed id.
-- **proof-of-work** — the proof's `%puzzle` object commits to this block's
-  `block-commitment` (a stolen proof fails) and `proof-to-pow(proof) ≤ target`
-  (real work was expended).
+- **proof-of-work** — for ZK proofs the `%puzzle` object commits to this
+  block's `block-commitment` and `proof-to-pow` meets the target. `%3` and
+  `%5` use their domain-separated digests. `%ai-pow` blocks are identified
+  and their block id is checked; the jackpot itself is not.
 
 This needs the proof, so run the node with `ROSE_NODE_STORE_PROOFS=1` (stripped
 bodies are skipped). It does **not** run the STARK soundness check (`verify:nv`)
-or the state transition — those need the Hoon kernel.
+or the AI-PoW recursive-certificate jet.
 
 With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches recent blocks from the
 official node's public v2 `GetBlocks` and confirms our block-ids match
@@ -160,17 +181,11 @@ official node's public v2 `GetBlocks` and confirms our block-ids match
 
 ## Deferred (kernel-validation phase)
 
-- **STARK PoW _validity_** — `verify --recompute` confirms a block's contents
-  hash to its claimed id (integrity / `check-digest`, incl. `hash-proof`), but
-  not that the proof actually satisfies the proof-of-work. Verifying the STARK
-  itself needs the `nock-verifier`.
-- **State transition (STF)** — applying transactions / tracking UTXO state needs
-  the Hoon kernel; required for `GetBlockDetails` coinbase/balance RPCs.
-- **`KernelValidator`** — the Hoon kernel compiled to WASM, poked for true
-  PoW/STF validation, behind the existing `consensus/Validator` seam.
-- **Batched/parallel backfill** — backfill currently fetches one block per
-  PoW'd request; `BlockRangeWithTxs` batches + parallel peers would speed deep
-  history sync.
+- **STARK PoW validity** — `verify --recompute` checks the versioned block id
+  and the cheap ZK target. It does not run `verify:nv`, and it does not run
+  the AI-PoW certificate jet.
+- **`KernelValidator`** — the Hoon kernel compiled to WASM, behind the existing
+  `consensus/Validator` seam, for the proof checks above.
 
 ## Upstream P2P parity notes
 
