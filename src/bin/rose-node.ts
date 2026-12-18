@@ -107,6 +107,27 @@ const runBackfill = async (): Promise<void> => {
   for (let i = 0; i < 20 && peerCount(node) < 3; i++) await delay(1000);
   log.info(`${peerCount(node)} peer(s) connected; starting backfill…`);
 
+  let syncingNotes = false;
+  const syncNotes = async (): Promise<void> => {
+    if (syncingNotes) return;
+    syncingNotes = true;
+    try {
+      const synced = await syncTransactionNotes(node.swarm, node.store);
+      if (synced.fetched > 0 || synced.indexed > 0) {
+        log.info(
+          `notes: fetched ${synced.fetched} tx(s), indexed ${synced.indexed} block(s)`,
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`note sync failed: ${message}`);
+    } finally {
+      syncingNotes = false;
+    }
+  };
+  void syncNotes();
+  const noteSync = setInterval(() => void syncNotes(), 15_000);
+
   let n = 0;
   const result = await backfill(node.store, peerRangeFetcher(node.swarm), {
     toHeight,
@@ -125,6 +146,8 @@ const runBackfill = async (): Promise<void> => {
     `Backfill done: stored ${result.stored} (of ${result.requested} requested), ` +
       `#${result.toHeight}..#${result.fromHeight}; stopped: ${result.stopped}`,
   );
+  clearInterval(noteSync);
+  await syncNotes();
   if (dashboard) await dashboard.stop();
   await node.stop();
 };
