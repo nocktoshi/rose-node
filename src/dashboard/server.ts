@@ -214,17 +214,37 @@ const examples = {
   Peek: {path: 'tip'},
   Poke: {payload: ''},
 };
+const endpoints = {
+  GetBlocks: 'nockchain.public.v2.NockchainBlockService/GetBlocks',
+  GetBlockDetails: 'nockchain.public.v2.NockchainBlockService/GetBlockDetails',
+  GetTransactionBlock: 'nockchain.public.v2.NockchainBlockService/GetTransactionBlock',
+  GetTransactionDetails: 'nockchain.public.v2.NockchainBlockService/GetTransactionDetails',
+  WalletGetBalance: 'nockchain.public.v2.NockchainService/WalletGetBalance',
+  WalletSendTransaction: 'nockchain.public.v2.NockchainService/WalletSendTransaction',
+  TransactionAccepted: 'nockchain.public.v2.NockchainService/TransactionAccepted',
+  GetExplorerMetrics: 'nockchain.public.v2.NockchainMetricsService/GetExplorerMetrics',
+  GetPeerStats: 'nockchain.public.v2.NockchainMetricsService/GetPeerStats',
+  GetReqResMetrics: 'nockchain.public.v2.NockchainMetricsService/GetReqResMetrics',
+  Ping: 'nockchain.monitoring.v1.MonitoringService/Ping',
+  Peek: 'nockchain.private.v1.NockAppService/Peek',
+  Poke: 'nockchain.private.v1.NockAppService/Poke',
+};
 const methodEl = document.getElementById('rpc-method');
 const reqEl = document.getElementById('rpc-req');
 const resEl = document.getElementById('rpc-res');
 for (const name of Object.keys(examples)) {
   const opt = document.createElement('option');
-  opt.value = name;
-  opt.textContent = 'NockchainBlockService/' + name;
+  opt.value = endpoints[name];
+  opt.textContent = endpoints[name];
   methodEl.append(opt);
 }
+const selectedCall = () => {
+  const path = methodEl.value;
+  const split = path.lastIndexOf('/');
+  return {service: path.slice(0, split), method: path.slice(split + 1)};
+};
 const showExample = () => {
-  reqEl.value = JSON.stringify(examples[methodEl.value], null, 2);
+  reqEl.value = JSON.stringify(examples[selectedCall().method], null, 2);
 };
 methodEl.addEventListener('change', showExample);
 showExample();
@@ -243,7 +263,7 @@ document.getElementById('rpc-run').addEventListener('click', async () => {
     const res = await fetch('/api/rpc', {
       method: 'POST',
       headers: {'content-type': 'application/json'},
-      body: JSON.stringify({method: methodEl.value, request}),
+      body: JSON.stringify({...selectedCall(), request}),
     });
     const body = await res.json();
     resEl.textContent = JSON.stringify(body, null, 2);

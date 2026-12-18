@@ -66,6 +66,9 @@ describe('dashboard', () => {
       const html = await home.text();
       expect(html).toContain('ROSE NODE');
       expect(html).toContain('gRPC playground');
+      expect(html).toContain(
+        'nockchain.public.v2.NockchainService/WalletGetBalance',
+      );
       const metrics = await fetch(
         `http://127.0.0.1:${handle.port}/api/metrics`,
       );
