@@ -13,6 +13,7 @@
 
 import type {PeerId} from '@libp2p/interface';
 import {indexChainState} from '../consensus/chain-state.js';
+import {indexPageTransactions} from '../consensus/tx/decode.js';
 import {
   blockByHeightMessage,
   sendBatchItems,
@@ -245,22 +246,8 @@ export const backfill = async (
       ordered.map(block => ({page: block.page, body: block.body})),
     );
     for (const block of ordered) {
-      if (!block.txs?.length) continue;
-      store.indexTransactions(
-        block.txs.map(tx => ({
-          txId: tx.txId,
-          blockId: block.page.blockId,
-          height: block.page.height.toString(),
-          timestamp: block.page.timestamp.toString(),
-          version: 1,
-          sizeBytes: tx.body.byteLength,
-          totalInput: '0',
-          totalOutput: '0',
-          fee: '0',
-          inputs: [],
-          outputs: [],
-        })),
-      );
+      for (const tx of block.txs ?? []) store.putTx(tx.txId, tx.body);
+      indexPageTransactions(store, block.page);
     }
     for (const block of ordered) {
       stored += 1;

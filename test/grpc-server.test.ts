@@ -181,7 +181,7 @@ describe('gRPC server — NockchainBlockService.GetBlocks', () => {
       ),
     );
     expect(details.details.fee.value).toBe('256');
-    expect(details.details.inputs[0].signer_pubkey_b58).toEqual(['pk']);
-    expect(details.details.outputs[0].lock_summary).toBe('pkh');
+    expect(details.details.inputs[0].note_name_b58).toBe('in');
+    expect(details.details.outputs[0].lock_summary).toBe('lock:out');
   });
 });

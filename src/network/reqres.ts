@@ -25,6 +25,7 @@ import {
 } from './codec.js';
 import type {NockchainRequest, NockchainResponse} from './messages.js';
 import {FRAME_MAX_BYTES, REQ_RES_PROTOCOLS} from './protocol.js';
+import {reqResStats} from './stats.js';
 import type {Swarm} from './swarm.js';
 
 export interface PeerContext {
@@ -89,6 +90,7 @@ const routeRequest = async (
       return {kind: 'Ack', acked: true};
     case 'Request':
     case 'BatchRequest':
+      reqResStats.received += 1;
       if (handlers.onRequest) return handlers.onRequest(req, ctx);
       return {kind: 'Ack', acked: false};
   }

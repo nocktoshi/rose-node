@@ -1,3 +1,4 @@
+import {digestFromBelts, digestToBase58} from '@nockchain/rose-ts/internal';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -34,14 +35,16 @@ describe('dashboard', () => {
   it('reports tip height, backfill span, gossip, memory, and cpu', async () => {
     dir = mkdtempSync(join(tmpdir(), 'rose-node-dash-'));
     store = BlockStore.open(dir);
+    const id0 = digestToBase58(digestFromBelts([0n, 1n, 2n, 3n, 4n]));
+    const id1 = digestToBase58(digestFromBelts([1n, 1n, 2n, 3n, 4n]));
     store.acceptBlock(
-      mkPage({blockId: 'h0', height: 0n, accumulatedWork: 10n}),
+      mkPage({blockId: id0, height: 0n, accumulatedWork: 10n}),
       new Uint8Array([1]),
     );
     store.acceptBlock(
       mkPage({
-        blockId: 'h1',
-        parent: 'h0',
+        blockId: id1,
+        parent: id0,
         height: 1n,
         accumulatedWork: 20n,
       }),
@@ -60,7 +63,9 @@ describe('dashboard', () => {
     try {
       const home = await fetch(`http://127.0.0.1:${handle.port}/`);
       expect(home.status).toBe(200);
-      expect(await home.text()).toContain('ROSE NODE');
+      const html = await home.text();
+      expect(html).toContain('ROSE NODE');
+      expect(html).toContain('gRPC playground');
       const metrics = await fetch(
         `http://127.0.0.1:${handle.port}/api/metrics`,
       );
@@ -77,6 +82,41 @@ describe('dashboard', () => {
       expect(body.gossip.txs).toBe(1);
       expect(body.memory.rss).toBeGreaterThan(0);
       expect(body.cpuPercent).toBeGreaterThanOrEqual(0);
+
+      const call = async (method: string, request: unknown) => {
+        const res = await fetch(`http://127.0.0.1:${handle.port}/api/rpc`, {
+          method: 'POST',
+          headers: {'content-type': 'application/json'},
+          body: JSON.stringify({method, request}),
+        });
+        return {status: res.status, body: (await res.json()) as unknown};
+      };
+      const listed = await call('GetBlocks', {
+        page: {client_page_items_limit: 1},
+      });
+      expect(listed.status).toBe(200);
+      const listedBody = listed.body as {
+        blocks: {blocks: {height: string}[]; current_height: string};
+      };
+      expect(listedBody.blocks.current_height).toBe('1');
+      expect(listedBody.blocks.blocks).toHaveLength(1);
+      expect(listedBody.blocks.blocks[0]?.height).toBe('1');
+
+      const details = await call('GetBlockDetails', {height: '1'});
+      expect(details.status).toBe(200);
+      const detailBody = details.body as {
+        details: {height: string; target: {raw_bytes: string}};
+      };
+      expect(detailBody.details.height).toBe('1');
+      expect(detailBody.details.target.raw_bytes).toBe('64');
+
+      const balance = await call('WalletGetBalance', {});
+      expect(balance.status).toBe(200);
+      expect(
+        (balance.body as {error: {message: string}}).error.message,
+      ).toContain('required');
+      const unknown = await call('Nope', {});
+      expect(unknown.status).toBe(400);
     } finally {
       await handle.stop();
     }

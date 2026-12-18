@@ -13,6 +13,8 @@ export type {
   CrossCheckResult,
 } from './crosscheck.js';
 export {backfill, peerBlockFetcher, peerRangeFetcher} from './backfill.js';
+export {syncTransactionNotes} from './tx-sync.js';
+export type {TxSyncResult} from './tx-sync.js';
 export type {
   BackfilledBlock,
   BackfillOptions,

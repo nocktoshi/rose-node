@@ -1,16 +1,33 @@
 /**
  * Small status page for a running indexer: tip height, how far backfill has
- * filled, gossip counters, and this process's memory and CPU.
+ * filled, gossip counters, this process's memory and CPU, and a playground
+ * for the public v2 block RPCs.
  */
 
-import {createServer, type Server} from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
+import {dispatchBlock} from '../grpc-server/block-service.js';
+import {GrpcRuntime} from '../grpc-server/runtime.js';
+import {dispatchPublic} from '../grpc-server/services.js';
 import type {BlockStore} from '../storage/index.js';
 import {historySpan, type DashboardState} from './state.js';
+
+const BLOCK_METHODS = new Set([
+  'GetBlocks',
+  'GetBlockDetails',
+  'GetTransactionBlock',
+  'GetTransactionDetails',
+]);
 
 export interface DashboardOptions {
   readonly port?: number;
   readonly host?: string;
   readonly peers?: () => number;
+  readonly runtime?: GrpcRuntime;
 }
 
 export interface DashboardHandle {
@@ -90,6 +107,32 @@ const page = `<!doctype html>
   li { padding: 8px 0; border-top: 1px solid #1c1c1c; font-size: 13px; color: #d7d7d7; }
   li time { color: #8d8d8d; margin-right: 8px; }
   .wide { grid-column: 1 / -1; }
+  .meta { margin: 8px 0 0; color: #8d8d8d; font-size: 13px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+  .row select { flex: 1; }
+  select, textarea, button, pre.out {
+    font: inherit; color: #f4f4f4; background: #050505;
+    border: 1px solid #1c1c1c; border-radius: 8px;
+  }
+  select, button { padding: 8px 12px; }
+  button {
+    width: auto; cursor: pointer; background: #f4f4f4; color: #050505;
+    border: 0; font-weight: 560;
+  }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .play { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  .play label {
+    display: block; margin-bottom: 6px; font-size: 12px; font-weight: 500;
+    letter-spacing: 0.08em; text-transform: uppercase; color: #8d8d8d;
+  }
+  textarea, pre.out {
+    width: 100%; min-height: 220px; margin: 0; padding: 10px 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+  }
+  textarea { resize: vertical; }
+  pre.out { overflow: auto; }
+  @media (max-width: 800px) { .play { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -109,6 +152,24 @@ const page = `<!doctype html>
   <article><h2>Memory</h2><strong id="rss">—</strong><span id="heap"></span></article>
   <article><h2>CPU</h2><strong id="cpu">—</strong><span>this process, since the last sample</span></article>
   <article class="wide"><h2>Recent gossip</h2><ul id="events"></ul></article>
+  <article class="wide">
+    <h2>gRPC playground</h2>
+    <p class="meta">Public v1/v2, metrics, ping, and stored peek/poke paths. WatchEffects is a streaming gRPC call.</p>
+    <div class="row">
+      <select id="rpc-method" aria-label="RPC method"></select>
+      <button id="rpc-run" type="button">Call</button>
+    </div>
+    <div class="play">
+      <div>
+        <label for="rpc-req">Request</label>
+        <textarea id="rpc-req" spellcheck="false"></textarea>
+      </div>
+      <div>
+        <label for="rpc-res">Response</label>
+        <pre class="out" id="rpc-res">{}</pre>
+      </div>
+    </div>
+  </article>
 </main>
 <script>
 const mb = n => (n / 1048576).toFixed(1) + ' MB';
@@ -137,9 +198,126 @@ const tick = async () => {
 };
 tick();
 setInterval(tick, 2000);
+
+const examples = {
+  GetBlocks: {page: {client_page_items_limit: 5, page_token: ''}},
+  GetBlockDetails: {height: '0'},
+  GetTransactionBlock: {tx_id: {hash: ''}},
+  GetTransactionDetails: {tx_id: {hash: ''}},
+  WalletGetBalance: {first_name: {hash: ''}, page: {client_page_items_limit: 20, page_token: ''}},
+  WalletSendTransaction: {tx_id: {hash: ''}, raw_tx: {}},
+  TransactionAccepted: {tx_id: {hash: ''}},
+  GetExplorerMetrics: {},
+  GetPeerStats: {},
+  GetReqResMetrics: {},
+  Ping: {zero: 0},
+  Peek: {path: 'tip'},
+  Poke: {payload: ''},
+};
+const methodEl = document.getElementById('rpc-method');
+const reqEl = document.getElementById('rpc-req');
+const resEl = document.getElementById('rpc-res');
+for (const name of Object.keys(examples)) {
+  const opt = document.createElement('option');
+  opt.value = name;
+  opt.textContent = 'NockchainBlockService/' + name;
+  methodEl.append(opt);
+}
+const showExample = () => {
+  reqEl.value = JSON.stringify(examples[methodEl.value], null, 2);
+};
+methodEl.addEventListener('change', showExample);
+showExample();
+document.getElementById('rpc-run').addEventListener('click', async () => {
+  const button = document.getElementById('rpc-run');
+  button.disabled = true;
+  resEl.textContent = 'calling…';
+  try {
+    let request;
+    try {
+      request = JSON.parse(reqEl.value || '{}');
+    } catch (err) {
+      resEl.textContent = 'invalid JSON: ' + err.message;
+      return;
+    }
+    const res = await fetch('/api/rpc', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({method: methodEl.value, request}),
+    });
+    const body = await res.json();
+    resEl.textContent = JSON.stringify(body, null, 2);
+  } catch (err) {
+    resEl.textContent = String(err);
+  } finally {
+    button.disabled = false;
+  }
+});
 </script>
 </body>
 </html>`;
+
+/** Buffers become hex. `JSON.stringify` calls `Buffer#toJSON` before a replacer. */
+const toJsonable = (value: unknown): unknown => {
+  if (typeof value === 'bigint') return value.toString();
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return Buffer.from(value).toString('hex');
+  }
+  if (Array.isArray(value)) return value.map(toJsonable);
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value))
+      out[key] = toJsonable(item);
+    return out;
+  }
+  return value;
+};
+
+const json = (value: unknown): string => JSON.stringify(toJsonable(value));
+
+const readJson = (req: IncomingMessage): Promise<unknown> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.byteLength;
+      if (size > 65_536) {
+        fail(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (text.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(text) as unknown);
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    req.on('error', err => fail(err));
+  });
+
+const sendJson = (res: ServerResponse, status: number, body: unknown): void => {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(json(body));
+};
 
 export const startDashboard = async (
   store: BlockStore,
@@ -147,8 +325,40 @@ export const startDashboard = async (
   options: DashboardOptions = {},
 ): Promise<DashboardHandle> => {
   const peers = options.peers ?? (() => 0);
+  const runtime = options.runtime ?? new GrpcRuntime();
   const server: Server = createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
+    if (path === '/api/rpc' && req.method === 'POST') {
+      void readJson(req)
+        .then(body => {
+          const parsed = body as {
+            method?: unknown;
+            service?: unknown;
+            request?: unknown;
+          };
+          const method = typeof parsed.method === 'string' ? parsed.method : '';
+          const service =
+            typeof parsed.service === 'string' ? parsed.service : '';
+          const result = BLOCK_METHODS.has(method)
+            ? dispatchBlock(store, method, parsed.request ?? {})
+            : dispatchPublic(
+                store,
+                runtime,
+                service,
+                method,
+                parsed.request ?? {},
+              );
+          if ('error' in result) sendJson(res, 400, {error: result.error});
+          else sendJson(res, 200, result.response);
+        })
+        .catch((err: unknown) => {
+          if (res.writableEnded) return;
+          sendJson(res, 400, {
+            error: {message: err instanceof Error ? err.message : String(err)},
+          });
+        });
+      return;
+    }
     if (path === '/api/metrics') {
       const body = JSON.stringify(snapshot(store, state, peers));
       res.writeHead(200, {

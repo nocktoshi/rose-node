@@ -20,15 +20,26 @@ import {
   type HeardTx,
   type Page,
 } from '../primitives/index.js';
+import {indexPageTransactions} from '../consensus/tx/decode.js';
 import type {AcceptResult, BlockStore} from '../storage/index.js';
 
 export interface TipFollowerEvents {
   /** A valid block was ingested (whether or not it changed the tip). */
-  onBlock?: (page: Page, result: AcceptResult, message: Uint8Array) => void;
+  onBlock?: (
+    page: Page,
+    result: AcceptResult,
+    message: Uint8Array,
+    ctx?: PeerContext,
+  ) => void;
   /** A block failed index validation and was skipped. */
   onRejected?: (page: Page, validation: ValidationResult) => void;
   /** A transaction announcement was heard and indexed into the mempool. */
-  onTx?: (tx: HeardTx, isNew: boolean, ctx: PeerContext) => void;
+  onTx?: (
+    tx: HeardTx,
+    isNew: boolean,
+    ctx: PeerContext,
+    message?: Uint8Array,
+  ) => void;
   /** A gossip frame could not be parsed. */
   onError?: (err: unknown, ctx: PeerContext) => void;
 }
@@ -59,7 +70,7 @@ export class TipFollower {
         return;
       }
       const isNew = this.store.putTx(tx.txId, message);
-      this.events.onTx?.(tx, isNew, ctx);
+      this.events.onTx?.(tx, isNew, ctx, message);
       return;
     }
     if (kind !== 'heard-block') return; // heard-elders / unknown: ignored in Phase 1
@@ -80,6 +91,7 @@ export class TipFollower {
     }
 
     const result = this.store.acceptBlock(page, message);
-    this.events.onBlock?.(page, result, message);
+    indexPageTransactions(this.store, page);
+    this.events.onBlock?.(page, result, message, ctx);
   }
 }

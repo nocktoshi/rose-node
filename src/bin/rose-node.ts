@@ -22,14 +22,17 @@ import {
   createRoseNode,
   crossCheckGrpc,
   peerRangeFetcher,
+  syncTransactionNotes,
   verifyChain,
 } from '../node/index.js';
 import {
+  GrpcRuntime,
   startGrpcServer,
   startGrpcWebServer,
   type GrpcServerHandle,
   type GrpcWebServerHandle,
 } from '../grpc-server/index.js';
+import {sendAuthenticatedGossip} from '../network/index.js';
 import {BlockStore} from '../storage/index.js';
 import {startDashboard} from '../dashboard/server.js';
 import {DashboardState} from '../dashboard/state.js';
@@ -49,8 +52,8 @@ const maxMempoolEnv = Number(process.env.ROSE_NODE_MAX_MEMPOOL ?? '');
 const nodeConfig = {
   dataDir: DATA_DIR,
   ...(bootstrapOverride?.length ? {bootstrap: bootstrapOverride} : {}),
-  // Strip STARK proofs by default (index-only); set ROSE_NODE_STORE_PROOFS=1 to keep.
-  storeProofs: process.env.ROSE_NODE_STORE_PROOFS === '1',
+  // Keep proofs so block-detail RPCs match the public node. ROSE_NODE_STORE_PROOFS=0 strips them.
+  storeProofs: process.env.ROSE_NODE_STORE_PROOFS !== '0',
   ...(Number.isFinite(maxMempoolEnv) && maxMempoolEnv >= 0
     ? {maxMempoolTxs: maxMempoolEnv}
     : {}),
@@ -213,9 +216,12 @@ const main = async (): Promise<void> => {
   const capturePath = process.env.ROSE_NODE_CAPTURE; // optional fixture dump
   const dash = new DashboardState();
 
+  const rpc = new GrpcRuntime();
   const node = await createRoseNode(nodeConfig, {
-    onBlock: (page, result, message) => {
+    onBlock: (page, result, message, ctx) => {
       dash.block(page.height, page.blockId, result.newTip);
+      if (ctx) rpc.noteBlock(ctx.peerId.toString());
+      rpc.emit(message);
       const flags = [
         result.stored ? 'new' : 'dup',
         result.newTip ? 'TIP' : '',
@@ -234,9 +240,10 @@ const main = async (): Promise<void> => {
         log.info(`captured first block → ${capturePath}`);
       }
     },
-    onTx: (_tx, isNew) => {
+    onTx: (_tx, isNew, _ctx, message) => {
       dash.tx(isNew);
       if (isNew) txCount += 1;
+      if (message) rpc.emit(message);
     },
     onRejected: (page, validation) => {
       dash.rejected(page.height, validation.reason);
@@ -270,6 +277,33 @@ const main = async (): Promise<void> => {
   const dialed = await node.start();
   log.info(`Dialed ${dialed.length} backbone addr(s): ${dialed.join(', ')}`);
 
+  rpc.listPeers = () =>
+    [...node.swarm.getConnections()].map(connection => ({
+      id: connection.remotePeer.toString(),
+    }));
+  rpc.broadcast = async message => {
+    const peers = [
+      ...new Map(
+        node.swarm
+          .getConnections()
+          .map(connection => [
+            connection.remotePeer.toString(),
+            connection.remotePeer,
+          ]),
+      ).values(),
+    ].slice(0, 3);
+    let sent = 0;
+    for (const peer of peers) {
+      try {
+        await sendAuthenticatedGossip(node.swarm, peer, message);
+        sent += 1;
+      } catch {
+        rpc.noteFailure(peer.toString());
+      }
+    }
+    return sent;
+  };
+
   // Optionally serve the public v2 gRPC block API from the index.
   const dashboardPort = Number(
     argValue('--dashboard-port') ??
@@ -281,6 +315,7 @@ const main = async (): Promise<void> => {
     dashboard = await startDashboard(node.store, dash, {
       port: dashboardPort,
       peers: () => peerCount(node),
+      runtime: rpc,
     });
     log.info(`dashboard http://127.0.0.1:${dashboard.port}`);
   }
@@ -290,8 +325,29 @@ const main = async (): Promise<void> => {
   );
   let grpcServer: GrpcServerHandle | undefined;
   if (Number.isFinite(grpcPort) && grpcPort > 0) {
-    grpcServer = await startGrpcServer(node.store, {port: grpcPort});
-    log.info(`gRPC NockchainBlockService serving on :${grpcServer.port}`);
+    grpcServer = await startGrpcServer(node.store, {
+      port: grpcPort,
+      runtime: rpc,
+    });
+    log.info(`gRPC public API serving on :${grpcServer.port}`);
+  }
+
+  const privatePort = Number(
+    argValue('--private-grpc-port') ??
+      process.env.ROSE_NODE_PRIVATE_GRPC_PORT ??
+      '',
+  );
+  let privateGrpc: GrpcServerHandle | undefined;
+  if (Number.isFinite(privatePort) && privatePort > 0) {
+    privateGrpc = await startGrpcServer(node.store, {
+      port: privatePort,
+      host: '127.0.0.1',
+      runtime: rpc,
+      surface: 'private',
+    });
+    log.info(
+      `gRPC private NockApp and monitoring on 127.0.0.1:${privateGrpc.port}`,
+    );
   }
 
   // Optionally serve grpc-web (browser clients) from the same index.
@@ -300,11 +356,37 @@ const main = async (): Promise<void> => {
   );
   let grpcWebServer: GrpcWebServerHandle | undefined;
   if (Number.isFinite(grpcWebPort) && grpcWebPort > 0) {
-    grpcWebServer = await startGrpcWebServer(node.store, {port: grpcWebPort});
+    grpcWebServer = await startGrpcWebServer(node.store, {
+      port: grpcWebPort,
+      runtime: rpc,
+    });
     log.info(
       `grpc-web NockchainBlockService serving on :${grpcWebServer.port}`,
     );
   }
+
+  let stopping = false;
+  let syncingNotes = false;
+  const syncNotes = async (): Promise<void> => {
+    if (syncingNotes || stopping) return;
+    syncingNotes = true;
+    try {
+      const result = await syncTransactionNotes(node.swarm, node.store);
+      if (result.fetched > 0 || result.indexed > 0) {
+        log.info(
+          `notes: fetched ${result.fetched} tx(s), indexed ${result.indexed} block(s)`,
+        );
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`note sync failed: ${message}`);
+    } finally {
+      syncingNotes = false;
+    }
+  };
+  void syncNotes();
+  const noteSync = setInterval(() => void syncNotes(), 30_000);
+  noteSync.unref();
 
   const status = setInterval(() => {
     const conns = node.swarm.getConnections();
@@ -320,12 +402,13 @@ const main = async (): Promise<void> => {
   }, STATUS_INTERVAL_MS);
   status.unref();
 
-  let stopping = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (stopping) return;
     stopping = true;
     log.info(`Received ${signal}, shutting down…`);
     clearInterval(status);
+    clearInterval(noteSync);
+    if (privateGrpc) await privateGrpc.stop();
     if (grpcServer) await grpcServer.stop();
     if (grpcWebServer) await grpcWebServer.stop();
     if (dashboard) await dashboard.stop();

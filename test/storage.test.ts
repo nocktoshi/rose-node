@@ -149,4 +149,29 @@ describe('BlockStore', () => {
     expect(store.getBody('b1')).toEqual(body('b1'));
     expect(store.getCanonicalId(1n)).toBe('b1');
   });
+
+  it('finds notes by lock after LMDB stores the index key', () => {
+    store.applyNoteDelta(
+      'b0',
+      {
+        spent: [],
+        created: [
+          {
+            name: 'lock-a.note-1',
+            assets: '10',
+            origin: '1',
+            lockFirst: 'lock-a',
+            parentHash: '',
+            coinbase: false,
+            sourceTx: 'tx',
+          },
+        ],
+      },
+      [],
+    );
+    expect(store.notesForLock('lock-a').map(note => note.name)).toEqual([
+      'lock-a.note-1',
+    ]);
+    expect(store.notesForLock('lock-b')).toEqual([]);
+  });
 });

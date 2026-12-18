@@ -10,11 +10,13 @@
  *  - `[%request [%block [%by-height h]]]`
  *  - `[%request [%block-with-txs [%by-height h]]]`
  *  - `[%request [%block-with-txs [%by-range start len]]]`
+ *  - `[%request [%raw-tx [%by-id tx-id]]]`
  */
 
 import {
   atom,
   cons,
+  digestFromBase58,
   jamTree,
   UBig,
   type NounTree,
@@ -22,9 +24,14 @@ import {
 import type {PeerId} from '@libp2p/interface';
 import {solvePow} from '../pow/equix.js';
 import type {NockchainResponse} from './messages.js';
-import {buildBatchChallenge, buildRequestChallenge} from './pow.js';
+import {
+  buildBatchChallenge,
+  buildGossipChallenge,
+  buildRequestChallenge,
+} from './pow.js';
 import {PROTOCOL} from './protocol.js';
 import {sendRequest} from './reqres.js';
+import {reqResStats} from './stats.js';
 import type {Swarm} from './swarm.js';
 
 export interface BatchItem {
@@ -42,6 +49,16 @@ const cord = (s: string): NounTree => {
 };
 
 const num = (n: bigint): NounTree => atom(UBig.from(n));
+
+/** `jam([%request [%raw-tx [%by-id tx-id]]])`. */
+export const rawTxByIdMessage = (txId: string): Uint8Array => {
+  const belts = digestFromBase58(txId);
+  let id: NounTree = atom(UBig.from(belts[4]));
+  for (let i = 3; i >= 0; i--) id = cons(atom(UBig.from(belts[i]!)), id);
+  return jamTree(
+    cons(cord('request'), cons(cord('raw-tx'), cons(cord('by-id'), id))),
+  );
+};
 
 /** `jam([%request [%block [%by-height h]]])`. */
 export const blockByHeightMessage = (height: bigint): Uint8Array =>
@@ -119,12 +136,40 @@ export const sendBatchItems = async (
   const {pow, nonce} = solvePow(n =>
     buildBatchChallenge(n, node.peerId, peerId, items),
   );
-  return sendRequest(
+  reqResStats.gen2Sent += 1;
+  try {
+    const response = await sendRequest(
+      node,
+      peerId,
+      {kind: 'BatchRequest', pow, nonce, items},
+      [PROTOCOL.reqResGen2],
+      timeoutMs,
+    );
+    reqResStats.gen2Ok += 1;
+    return response;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('timed out')) reqResStats.gen2Timeouts += 1;
+    else reqResStats.gen2Errors += 1;
+    throw err;
+  }
+};
+
+/** Offer an authenticated heard-tx to one peer. */
+export const sendAuthenticatedGossip = async (
+  node: Swarm,
+  peerId: PeerId,
+  message: Uint8Array,
+): Promise<void> => {
+  const {pow, nonce} = solvePow(n =>
+    buildGossipChallenge(n, node.peerId, peerId, message),
+  );
+  await sendRequest(
     node,
     peerId,
-    {kind: 'BatchRequest', pow, nonce, items},
+    {kind: 'AuthenticatedGossip', pow, nonce, message},
     [PROTOCOL.reqResGen2],
-    timeoutMs,
+    8_000,
   );
 };
 

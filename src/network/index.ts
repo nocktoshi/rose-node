@@ -25,6 +25,8 @@ export {
   blockByHeightMessage,
   blockRangeWithTxsMessage,
   blockWithTxsByHeightMessage,
+  rawTxByIdMessage,
+  sendAuthenticatedGossip,
   sendBatchItems,
   sendBatchRequest,
   sendBlockRequest,

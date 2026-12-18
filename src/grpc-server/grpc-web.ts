@@ -21,18 +21,29 @@ import {
 } from 'node:http';
 import type {BlockStore} from '../storage/index.js';
 import {dispatchBlock} from './block-service.js';
-import {blockServiceDefinition} from './proto.js';
-
-const SERVICE = 'nockchain.public.v2.NockchainBlockService';
+import {
+  blockServiceDefinition,
+  metricsServiceDefinition,
+  walletV1Definition,
+  walletV2Definition,
+} from './proto.js';
+import {GrpcRuntime} from './runtime.js';
+import {dispatchMetrics, dispatchWallet, type Dispatch} from './services.js';
 
 interface MethodCodec {
   requestDeserialize(bytes: Buffer): unknown;
   responseSerialize(value: unknown): Buffer;
 }
-const methods = blockServiceDefinition as unknown as Record<
-  string,
-  MethodCodec
->;
+
+interface Route {
+  readonly methods: Record<string, MethodCodec>;
+  dispatch(method: string, request: unknown): Dispatch<unknown>;
+}
+
+const codecs = (
+  definition: grpc.ServiceDefinition,
+): Record<string, MethodCodec> =>
+  definition as unknown as Record<string, MethodCodec>;
 
 const frame = (flag: number, payload: Uint8Array): Buffer => {
   const out = Buffer.allocUnsafe(5 + payload.length);
@@ -62,22 +73,44 @@ const collectBody = (req: IncomingMessage): Promise<Buffer> =>
     req.on('error', reject);
   });
 
+export interface GrpcWebServerHandle {
+  readonly port: number;
+  stop(): Promise<void>;
+}
+
 export interface GrpcWebServerOptions {
   port?: number;
   host?: string;
   /** Access-Control-Allow-Origin (default '*'). */
   corsOrigin?: string;
-}
-
-export interface GrpcWebServerHandle {
-  readonly port: number;
-  stop(): Promise<void>;
+  runtime?: GrpcRuntime;
 }
 
 export const startGrpcWebServer = async (
   store: BlockStore,
   options: GrpcWebServerOptions = {},
 ): Promise<GrpcWebServerHandle> => {
+  const runtime = options.runtime ?? new GrpcRuntime();
+  const routes: Record<string, Route> = {
+    'nockchain.public.v2.NockchainBlockService': {
+      methods: codecs(blockServiceDefinition),
+      dispatch: (method, request) => dispatchBlock(store, method, request),
+    },
+    'nockchain.public.v2.NockchainService': {
+      methods: codecs(walletV2Definition),
+      dispatch: (method, request) =>
+        dispatchWallet(store, runtime, method, request, 'v2'),
+    },
+    'nockchain.public.v1.NockchainService': {
+      methods: codecs(walletV1Definition),
+      dispatch: (method, request) =>
+        dispatchWallet(store, runtime, method, request, 'v1'),
+    },
+    'nockchain.public.v2.NockchainMetricsService': {
+      methods: codecs(metricsServiceDefinition),
+      dispatch: method => dispatchMetrics(store, runtime, method),
+    },
+  };
   const corsOrigin =
     options.corsOrigin ?? process.env.ROSE_NODE_CORS_ORIGIN ?? '*';
 
@@ -121,8 +154,9 @@ export const startGrpcWebServer = async (
     const segments = (req.url ?? '').split('?')[0]!.split('/').filter(Boolean);
     const method = segments.at(-1) ?? '';
     const service = segments.at(-2) ?? '';
-    const codec = service === SERVICE ? methods[method] : undefined;
-    if (!codec) {
+    const route = routes[service];
+    const codec = route?.methods[method];
+    if (!route || !codec) {
       reply(
         trailerFrame(grpc.status.UNIMPLEMENTED, `unknown method ${method}`),
       );
@@ -133,7 +167,9 @@ export const startGrpcWebServer = async (
       let body = await collectBody(req);
       if (isText) body = Buffer.from(body.toString('utf8'), 'base64');
       const request = codec.requestDeserialize(readMessageFrame(body));
-      const result = dispatchBlock(store, method, request);
+      const started = Date.now();
+      const result = route.dispatch(method, request);
+      runtime.recordRpc(method, Date.now() - started);
       if ('error' in result) {
         reply(trailerFrame(result.error.code, result.error.message));
         return;

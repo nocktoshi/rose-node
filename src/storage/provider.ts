@@ -28,12 +28,17 @@ import {StaticFiles, type BodyLocator} from './static-files.js';
 /** Default mempool cap (~600B/tx → ~30 MB at the default). */
 const DEFAULT_MAX_MEMPOOL_TXS = 50_000;
 
+/**
+ * LMDB ordered-binary keys. A string containing `\0` is stored and read back
+ * as a two-element array, so the lock index uses that pair directly.
+ */
+type LockIndexKey = [lock: string, name: string];
+
 export interface BlockStoreOptions {
   /**
    * Persist the full block body including the STARK proof-of-work proof
-   * (~116 KB/block). When false (default) the proof is stripped before storage
-   * (~1–2 KB/block) — the block-id is unchanged, but the body can no longer be
-   * used for self-validation or re-serving. Keep proofs for a validating node.
+   * (~116 KB/block). Default true so GetBlockDetails can match the public
+   * node's page size and proof flag. Set false to strip the proof.
    */
   readonly storeProofs?: boolean;
   /** Maximum transactions retained in the mempool (FIFO eviction). 0 = unbounded. */
@@ -205,6 +210,7 @@ export class BlockStore {
     private readonly txs: Database<Uint8Array, string>,
     private readonly txOrder: Database<string, number>,
     private readonly notes: Database<NoteRecord, string>,
+    private readonly notesByLock: Database<string, LockIndexKey>,
     private readonly noteDeltas: Database<NoteDelta, string>,
     private readonly txRecords: Database<TxRecord, string>,
     private readonly txBlocks: Database<string, string>,
@@ -227,6 +233,9 @@ export class BlockStore {
     });
     const txOrder = env.openDB<string, number>({name: 'tx_order'});
     const notes = env.openDB<NoteRecord, string>({name: 'notes'});
+    const notesByLock = env.openDB<string, LockIndexKey>({
+      name: 'notes_by_lock',
+    });
     const noteDeltas = env.openDB<NoteDelta, string>({name: 'note_deltas'});
     const txRecords = env.openDB<TxRecord, string>({name: 'tx_records'});
     const txBlocks = env.openDB<string, string>({name: 'tx_blocks'});
@@ -242,11 +251,12 @@ export class BlockStore {
       txs,
       txOrder,
       notes,
+      notesByLock,
       noteDeltas,
       txRecords,
       txBlocks,
       bodies,
-      options.storeProofs ?? false,
+      options.storeProofs ?? true,
       options.maxMempoolTxs ?? DEFAULT_MAX_MEMPOOL_TXS,
     );
     const highest = [...txOrder.getKeys({reverse: true, limit: 1})][0];
@@ -453,6 +463,26 @@ export class BlockStore {
     return this.notes.get(name);
   }
 
+  /** Notes whose lock first-name is `lock`, ordered by note name. */
+  notesForLock(lock: string, after = '', limit = 100): NoteRecord[] {
+    const out: NoteRecord[] = [];
+    for (const {key} of this.notesByLock.getRange({
+      start: [lock, after],
+      end: [lock, '\uffff'],
+    })) {
+      const name = key[1];
+      if (name === after || name.length === 0) continue;
+      const note = this.notes.get(name);
+      if (note) out.push(note);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  private lockKey(note: NoteRecord): LockIndexKey {
+    return [note.lockFirst, note.name];
+  }
+
   getTxRecord(txId: string): TxRecord | undefined {
     return this.txRecords.get(txId);
   }
@@ -485,9 +515,15 @@ export class BlockStore {
         spent: [...delta.spent],
         created: delta.created.map(note => ({...note})),
       });
-      for (const name of delta.spent) void this.notes.remove(name);
-      for (const note of delta.created)
+      for (const name of delta.spent) {
+        const existing = this.notes.get(name);
+        if (existing) void this.notesByLock.remove(this.lockKey(existing));
+        void this.notes.remove(name);
+      }
+      for (const note of delta.created) {
         void this.notes.put(note.name, {...note});
+        void this.notesByLock.put(this.lockKey(note), note.name);
+      }
       for (const record of records) {
         void this.txRecords.put(record.txId, record);
         if (record.blockId) void this.txBlocks.put(record.txId, record.blockId);
@@ -500,6 +536,7 @@ export class BlockStore {
     if (!delta) return;
     this.env.transactionSync(() => {
       for (const note of delta.created) {
+        void this.notesByLock.remove(this.lockKey(note));
         void this.notes.remove(note.name);
       }
       for (const {key, value} of this.txRecords.getRange()) {
@@ -520,6 +557,7 @@ export class BlockStore {
       const note = delta?.created.find(item => item.name === name);
       if (note) {
         void this.notes.put(name, {...note});
+        void this.notesByLock.put(this.lockKey(note), note.name);
         return;
       }
     }

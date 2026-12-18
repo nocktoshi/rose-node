@@ -97,12 +97,23 @@ node dist/bin/rose-node.js --grpc-web-port 8080
 node dist/bin/rose-node.js --grpc-port 50051 --grpc-web-port 8080
 ```
 
-Exposes the node's public v2 `NockchainBlockService`. `GetBlocks` is served
+Exposes the public v1 and v2 APIs (`NockchainService`, `NockchainBlockService`,
+`NockchainMetricsService`) from LMDB and this process. `GetBlocks` is served
 from the index (descending pages, hex-height page tokens, `current_height` =
 tip, real block-ids). `GetBlockDetails` adds the decoded coinbase split and
 page message. `GetTransactionBlock` and `GetTransactionDetails` read the
-transaction index written when a block's transactions are applied. Wallet and
-metrics RPCs stay unimplemented. Env equivalents: `ROSE_NODE_GRPC_PORT`,
+transaction index. `WalletGetBalance` reads notes by lock first-name. A
+single-sig pubkey hash (the address nockscan shows) is resolved to that
+first-name. Notes come from transactions fetched for blocks this node has
+stored.
+`WalletSendTransaction` (v2) checks those notes, keeps the tx, and gossips it.
+`TransactionAccepted` is true when the tx is in the mempool or a stored block.
+Metrics and peer stats are this process's counters. Set
+`ROSE_NODE_PRIVATE_GRPC_PORT` to also serve `Peek`, `Poke`, `WatchEffects`, and
+`Ping` on `127.0.0.1`. Peek answers `tip`, `page:<height>`, and
+`balance:<lock>`; other paths return an error. If
+`ROSE_NODE_PRIVATE_GRPC_TOKEN` is set, private calls must send it as
+`authorization`. Env equivalents: `ROSE_NODE_GRPC_PORT`,
 `ROSE_NODE_GRPC_WEB_PORT`, `ROSE_NODE_CORS_ORIGIN` (default `*`).
 `ROSE_NODE_SKIP_CHECKPOINTS=1` turns off the realnet block-id pins for heights
 126,000–154,499.

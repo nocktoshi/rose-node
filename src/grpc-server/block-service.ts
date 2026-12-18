@@ -6,15 +6,20 @@
  * handlers serve both standard gRPC (HTTP/2, {@link ./server.ts}) and grpc-web
  * for browsers ({@link ./grpc-web.ts}).
  *
- * `GetBlocks` is served faithfully from the canonical chain (matching the node's
- * semantics: descending from the cursor/tip, default page 600 / max 1024,
- * hex-height page tokens, `current_height` = tip). The remaining RPCs
- * (`GetBlockDetails`, `GetTransactionBlock`, `GetTransactionDetails`) need page
- * data or state the index does not hold and return `UNIMPLEMENTED`.
+ * `GetBlocks` is served from the canonical chain (descending from the
+ * cursor/tip, default page 600 / max 1024, hex-height page tokens,
+ * `current_height` = tip). `GetBlockDetails`, `GetTransactionBlock`, and
+ * `GetTransactionDetails` read the same index. Wallet, metrics, peek, and poke
+ * live in {@link ./services.ts}.
  */
 
 import * as grpc from '@grpc/grpc-js';
-import {digestFromBase58} from '@nockchain/rose-ts/internal';
+import {
+  cueTree,
+  digestFromBase58,
+  jamTree,
+  type NounTree,
+} from '@nockchain/rose-ts/internal';
 import {parseHeardBlock} from '../primitives/index.js';
 import type {CoinbaseEntry, Page} from '../primitives/index.js';
 import type {BlockStore, Header} from '../storage/index.js';
@@ -141,11 +146,55 @@ const leBytes = (value: bigint): Buffer => {
   return Buffer.from(bytes.reverse());
 };
 
-const bignum = (value: bigint) => ({
-  display: value.toString(),
-  raw_bytes: leBytes(value),
-  hex: value.toString(16),
-});
+const bignum = (value: bigint) => {
+  const raw = leBytes(value);
+  return {
+    display: value.toString(),
+    raw_bytes: raw,
+    hex: raw.length === 0 ? '0x0' : `0x${raw.toString('hex')}`,
+  };
+};
+
+/** Jam length of the page noun inside a `[%heard-block page]` body. */
+const pageJamBytes = (body: Uint8Array | undefined): string => {
+  if (!body) return '0';
+  try {
+    const noun = cueTree(body);
+    if (!noun || noun.tag === 'atom') return String(body.byteLength);
+    return String(jamTree(noun.tail).byteLength);
+  } catch {
+    return String(body.byteLength);
+  }
+};
+
+/** Page `msg` as the explorer returns it: atom 0 is empty, lists are u32 LE. */
+const pageMsgRaw = (jammed: Uint8Array | undefined): Buffer => {
+  if (!jammed || jammed.byteLength === 0) return Buffer.alloc(0);
+  try {
+    const noun = cueTree(jammed);
+    if (!noun) return Buffer.alloc(0);
+    if (noun.tag === 'atom') {
+      if (noun.value.value === 0n) return Buffer.alloc(0);
+      return leBytes(noun.value.value);
+    }
+    const bytes: number[] = [];
+    let cur: NounTree = noun;
+    while (cur.tag === 'cell') {
+      if (cur.head.tag === 'atom') {
+        const word = Buffer.alloc(4);
+        word.writeUInt32LE(Number(cur.head.value.value & 0xffffffffn));
+        bytes.push(...word);
+      }
+      cur = cur.tail;
+    }
+    return Buffer.from(bytes);
+  } catch {
+    return Buffer.from(jammed);
+  }
+};
+
+const firstName = (noteName: string): string =>
+  noteName.split('.')[0] ?? noteName;
 
 const nicks = (value: bigint) => ({value: value.toString()});
 
@@ -193,18 +242,18 @@ const getBlockDetails = (
         block_id: toHash(header.blockId),
         height: header.height.toString(),
         parent: toHash(header.parent),
-        pow: {present: header.hasPow && page?.hasPow === true},
+        pow: {present: header.hasPow, raw_proof: Buffer.alloc(0)},
         timestamp: header.timestamp.toString(),
         epoch_counter: header.epochCounter.toString(),
         target: bignum(header.target),
         accumulated_work: bignum(header.accumulatedWork),
         tx_ids: header.txIds.map(id => ({hash: id})),
         coinbase: coinbaseMessage(page?.coinbase ?? []),
-        msg: {raw: page?.msg ?? Buffer.alloc(0), decoded: ''},
+        msg: {raw: pageMsgRaw(page?.msg), decoded: ''},
         tx_count: header.txCount,
         has_pow: header.hasPow,
         version: header.version,
-        raw_page_bytes: body ? body.byteLength.toString() : '0',
+        raw_page_bytes: pageJamBytes(body),
       },
     },
   };
@@ -263,24 +312,32 @@ const getTransactionDetails = (
         timestamp: record.timestamp ?? '0',
         version: record.version,
         size_bytes: record.sizeBytes.toString(),
-        total_input: nicks(BigInt(record.totalInput)),
-        total_output: nicks(BigInt(record.totalOutput)),
+        ...(record.version === 1
+          ? {}
+          : {total_input: nicks(BigInt(record.totalInput))}),
+        total_output: nicks(
+          record.outputs.reduce(
+            (sum, output) => sum + BigInt(output.amount),
+            0n,
+          ),
+        ),
         fee: nicks(BigInt(record.fee)),
         inputs: record.inputs.map(input => ({
-          note_name_b58: input.noteName,
-          amount: nicks(BigInt(input.amount)),
-          source_tx_id: input.sourceTx,
-          coinbase: input.coinbase,
-          signer_pubkey_b58: [...input.signers],
+          note_name_b58: firstName(input.noteName),
+          ...(record.version === 1
+            ? {}
+            : {amount: nicks(BigInt(input.amount))}),
+          source_tx_id: record.version === 1 ? '' : input.sourceTx,
+          coinbase: record.version === 1 ? false : input.coinbase,
         })),
-        outputs: record.outputs.map(output => ({
-          note_name_b58: output.noteName,
-          amount: nicks(BigInt(output.amount)),
-          lock_summary: output.lockSummary,
-          note_data: output.noteData
-            ? {entries: [{key: 'data', blob: Buffer.from(output.noteData)}]}
-            : undefined,
-        })),
+        outputs: record.outputs.map(output => {
+          const lock = firstName(output.noteName);
+          return {
+            note_name_b58: lock,
+            amount: nicks(BigInt(output.amount)),
+            lock_summary: `lock:${lock.slice(0, 8)}`,
+          };
+        }),
         parent: header ? toHash(header.parent) : toHash(record.txId),
       },
     },

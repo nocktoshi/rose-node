@@ -34,6 +34,9 @@ const concatBytes = (parts: Uint8Array[]): Uint8Array => {
 };
 
 const DOMAIN = new TextEncoder().encode('nockchain:req-res:gen2:pow:v1');
+const GOSSIP_DOMAIN = new TextEncoder().encode(
+  'nockchain:req-res:gossip:pow:v1',
+);
 
 const u32le = (n: number): Uint8Array => {
   const bytes = new Uint8Array(4);
@@ -67,6 +70,21 @@ export const buildBatchChallenge = (
   }
   return concatBytes(parts);
 };
+
+/** Authenticated gossip PoW preimage: domain, nonce, peers, and the jammed message. */
+export const buildGossipChallenge = (
+  nonce: bigint,
+  sender: PeerId,
+  receiver: PeerId,
+  message: Uint8Array,
+): Uint8Array =>
+  concatBytes([
+    GOSSIP_DOMAIN,
+    u64le(nonce),
+    peerIdBytes(sender),
+    peerIdBytes(receiver),
+    message,
+  ]);
 
 /** gen1 `Request` PoW challenge for a given nonce. */
 export const buildRequestChallenge = (
