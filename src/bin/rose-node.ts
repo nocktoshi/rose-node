@@ -337,10 +337,13 @@ const main = async (): Promise<void> => {
   if (Number.isFinite(dashboardPort) && dashboardPort > 0) {
     dashboard = await startDashboard(node.store, dash, {
       port: dashboardPort,
+      host: process.env.ROSE_NODE_DASHBOARD_HOST ?? '127.0.0.1',
       peers: () => peerCount(node),
       runtime: rpc,
     });
-    log.info(`dashboard http://127.0.0.1:${dashboard.port}`);
+    log.info(
+      `dashboard http://${process.env.ROSE_NODE_DASHBOARD_HOST ?? '127.0.0.1'}:${dashboard.port}`,
+    );
   }
 
   const grpcPort = Number(

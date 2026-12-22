@@ -59,6 +59,16 @@ The req-res CBOR codec is validated byte-for-byte against nockchain's gen1/gen2
 conformance vectors; `parsePage` and the ingest path are tested against a real
 captured mainnet block.
 
+## Install
+
+One command installs Docker if needed, pulls the published image, and leaves the node running. The index is stored in `/var/lib/rose-node` and survives restarts and updates.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh
+```
+
+The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the command again to pull a newer image.
+
 ## Run
 
 Requires Node 26 LTS (`.nvmrc`, currently 26.15.1).
@@ -85,6 +95,8 @@ Environment:
 - `ROSE_NODE_DEBUG=1` — verbose logging.
 - `ROSE_NODE_DASHBOARD_PORT` — status page (default `8787`, `0` disables).
   Open `http://127.0.0.1:8787` for tip height, backfill progress, gossip, memory, and CPU.
+- `ROSE_NODE_DASHBOARD_HOST` — dashboard listen address (default `127.0.0.1`).
+  The container image sets this to `0.0.0.0` so the published port can reach it.
 
 ### Serve the gRPC block API
 
