@@ -85,6 +85,40 @@ describe('gRPC server — NockchainBlockService.GetBlocks', () => {
     rmSync(dir, {recursive: true, force: true});
   });
 
+  it('lists services through the reflection API', async () => {
+    const reflectionDef = protoLoader.loadSync(
+      join(
+        here,
+        '..',
+        'node_modules/@grpc/reflection/build/proto/grpc/reflection/v1/reflection.proto',
+      ),
+    );
+    const reflectionPkg = grpc.loadPackageDefinition(reflectionDef) as any;
+    const reflection = new reflectionPkg.grpc.reflection.v1.ServerReflection(
+      `127.0.0.1:${handle.port}`,
+      grpc.credentials.createInsecure(),
+    );
+    const services = await new Promise<string[]>((resolve, reject) => {
+      const call = reflection.ServerReflectionInfo();
+      call.on(
+        'data',
+        (msg: {listServicesResponse?: {service?: {name: string}[]}}) => {
+          resolve(
+            (msg.listServicesResponse?.service ?? []).map(
+              service => service.name,
+            ),
+          );
+          call.end();
+        },
+      );
+      call.on('error', reject);
+      call.write({listServices: ''});
+    });
+    reflection.close();
+    expect(services).toContain('nockchain.public.v2.NockchainBlockService');
+    expect(services).toContain('nockchain.public.v2.NockchainService');
+  });
+
   it('returns blocks descending from the tip with correct fields', async () => {
     const res = await getBlocks({
       page: {client_page_items_limit: 10, page_token: ''},

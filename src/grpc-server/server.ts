@@ -4,6 +4,7 @@
  */
 
 import * as grpc from '@grpc/grpc-js';
+import {ReflectionService} from '@grpc/reflection';
 import type {BlockStore} from '../storage/index.js';
 import {
   makeBlockHandlers,
@@ -17,6 +18,8 @@ import {
   metricsServiceDefinition,
   monitoringDefinition,
   nockAppDefinition,
+  privatePackageDefinition,
+  publicPackageDefinition,
   walletV1Definition,
   walletV2Definition,
 } from './proto.js';
@@ -65,6 +68,11 @@ export const startGrpcServer = async (
     server.addService(nockAppDefinition, makeNockAppHandlers(store, runtime));
     server.addService(monitoringDefinition, makeMonitoringHandlers(runtime));
   }
+
+  const reflection = new ReflectionService(
+    surface === 'public' ? publicPackageDefinition : privatePackageDefinition,
+  );
+  reflection.addToServer(server);
 
   const host =
     options.host ?? (surface === 'private' ? '127.0.0.1' : '0.0.0.0');

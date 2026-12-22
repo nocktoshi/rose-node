@@ -11,17 +11,35 @@ import {fileURLToPath} from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const PROTO_ROOT = join(here, '..', '..', 'proto');
 
-const load = (relative: string): grpc.GrpcObject =>
-  grpc.loadPackageDefinition(
-    protoLoader.loadSync(join(PROTO_ROOT, relative), {
-      keepCase: true,
-      longs: String,
-      enums: String,
-      defaults: true,
-      oneofs: true,
-      includeDirs: [PROTO_ROOT],
-    }),
+const loaderOptions = {
+  keepCase: true,
+  longs: String,
+  enums: String,
+  defaults: true,
+  oneofs: true,
+  includeDirs: [PROTO_ROOT],
+};
+
+const definition = (files: readonly string[]): protoLoader.PackageDefinition =>
+  protoLoader.loadSync(
+    files.map(file => join(PROTO_ROOT, file)),
+    loaderOptions,
   );
+
+const load = (relative: string): grpc.GrpcObject =>
+  grpc.loadPackageDefinition(definition([relative]));
+
+/** Descriptors advertised by gRPC reflection on the public port. */
+export const publicPackageDefinition = definition([
+  'nockchain/public/v2/nockchain.proto',
+  'nockchain/public/v1/nockchain.proto',
+]);
+
+/** Descriptors advertised by gRPC reflection on the private port. */
+export const privatePackageDefinition = definition([
+  'nockchain/private/v1/nockapp.proto',
+  'nockchain/monitoring/v1/monitoring.proto',
+]);
 
 const serviceOf = (
   pkg: grpc.GrpcObject,

@@ -25,6 +25,7 @@ import {
   syncTransactionNotes,
   verifyChain,
 } from '../node/index.js';
+import {historySpan} from '../dashboard/state.js';
 import {
   GrpcRuntime,
   startGrpcServer,
@@ -414,6 +415,43 @@ const main = async (): Promise<void> => {
   const noteSync = setInterval(() => void syncNotes(), 30_000);
   noteSync.unref();
 
+  // A fresh index has no genesis block. Fill every ancestor down to height 0,
+  // and resume that fill after a restart until the stored chain reaches 0.
+  let fillingHistory = false;
+  const fillHistory = async (): Promise<void> => {
+    if (fillingHistory || stopping) return;
+    fillingHistory = true;
+    try {
+      for (let i = 0; i < 60 && !stopping; i++) {
+        if (node.store.getTip() && peerCount(node) > 0) break;
+        await delay(1000);
+      }
+      if (stopping || !node.store.getTip() || peerCount(node) === 0) {
+        log.warn('history sync waiting for a tip and a peer');
+        return;
+      }
+      if (historySpan(node.store).floorHeight === 0n) return;
+      log.info('syncing history from block 0');
+      const filled = await backfill(node.store, peerRangeFetcher(node.swarm), {
+        toHeight: 0n,
+        onBlock: page => {
+          dash.block(page.height, page.blockId, false);
+        },
+      });
+      log.info(
+        `history sync: stored ${filled.stored} block(s), stopped: ${filled.stopped}`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`history sync failed: ${message}`);
+    } finally {
+      fillingHistory = false;
+    }
+  };
+  void fillHistory();
+  const historySync = setInterval(() => void fillHistory(), 30_000);
+  historySync.unref();
+
   const status = setInterval(() => {
     const conns = node.swarm.getConnections();
     const peers = new Set(conns.map(c => c.remotePeer.toString())).size;
@@ -434,6 +472,7 @@ const main = async (): Promise<void> => {
     log.info(`Received ${signal}, shutting down…`);
     clearInterval(status);
     clearInterval(noteSync);
+    clearInterval(historySync);
     if (privateGrpc) await privateGrpc.stop();
     if (grpcServer) await grpcServer.stop();
     if (grpcWebServer) await grpcWebServer.stop();
@@ -450,7 +489,7 @@ const main = async (): Promise<void> => {
     setTimeout(() => void shutdown('timeout'), runSecs * 1000).unref();
   }
 
-  log.info('rose-node running. Indexing tip blocks… (Ctrl-C to stop)');
+  log.info('rose-node running. Syncing from block 0 and following the tip…');
 };
 
 main().catch((err: unknown) => {
