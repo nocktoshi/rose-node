@@ -430,8 +430,13 @@ const main = async (): Promise<void> => {
         log.warn('history sync waiting for a tip and a peer');
         return;
       }
-      if (historySpan(node.store).floorHeight === 0n) return;
-      log.info('syncing history from block 0');
+      const floor = historySpan(node.store).floorHeight;
+      if (floor === 0n) return;
+      log.info(
+        floor == null
+          ? 'syncing history from block 0'
+          : `resuming history sync below block #${floor}`,
+      );
       const filled = await backfill(node.store, peerRangeFetcher(node.swarm), {
         toHeight: 0n,
         onBlock: page => {
@@ -489,7 +494,12 @@ const main = async (): Promise<void> => {
     setTimeout(() => void shutdown('timeout'), runSecs * 1000).unref();
   }
 
-  log.info('rose-node running. Syncing from block 0 and following the tip…');
+  const floor = historySpan(node.store).floorHeight;
+  log.info(
+    floor == null || floor === 0n
+      ? 'rose-node running. Syncing from block 0 and following the tip…'
+      : `rose-node running. Resuming history sync from block #${floor} and following the tip…`,
+  );
 };
 
 main().catch((err: unknown) => {

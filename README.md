@@ -67,7 +67,7 @@ One command installs Docker if needed, pulls the published image, and leaves the
 curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh
 ```
 
-A fresh index syncs from block 0 and then follows the tip. The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the command again to pull a newer image.
+A fresh index syncs from block 0 and then follows the tip. A later image keeps `/var/lib/rose-node` and resumes that sync from the lowest block already stored. The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the command again to pull a newer image.
 
 ## Run
 

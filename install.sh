@@ -32,8 +32,17 @@ if ! docker pull "$IMAGE"; then
   exit 1
 fi
 
+# A previous container may have kept /data on an anonymous volume. If the
+# host index is still empty, copy that store forward so a new image resumes
+# the history sync instead of starting again at block 0.
 if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
-  docker rm -f "$NAME" >/dev/null
+  previous=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$NAME")
+  if [ -n "$previous" ] && [ "$previous" != "$DATA" ] && [ ! -e "$DATA/index" ] && [ -d "$previous" ]; then
+    echo "Keeping the existing index from ${previous}..."
+    cp -a "$previous"/. "$DATA"/
+  fi
+  docker stop -t 30 "$NAME" >/dev/null || true
+  docker rm "$NAME" >/dev/null
 fi
 
 docker run -d \
