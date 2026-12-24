@@ -16,6 +16,7 @@ import {
   sendBatchItems,
   type Swarm,
 } from '../network/index.js';
+import {blockPropagationMs, notePeerBlock} from '../network/peer-stats.js';
 import type {ResponseEnvelope} from '../network/messages.js';
 import {parseHeardBlock, type Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
@@ -182,6 +183,9 @@ const fetchFromPeer = async (
   }
   if (blocks.length !== len) {
     throw new Error(`range #${start}+${len} short ${blocks.length}`);
+  }
+  for (const block of blocks) {
+    notePeerBlock(peer.toString(), blockPropagationMs(block.page.timestamp));
   }
   return blocks;
 };

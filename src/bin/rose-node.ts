@@ -203,7 +203,7 @@ const runStart = async (): Promise<void> => {
   const node = await createRoseNode(nodeConfig, {
     onBlock: (page, result, message, ctx) => {
       dash.block(page.height, page.blockId, result.newTip);
-      if (ctx) rpc.noteBlock(ctx.peerId.toString());
+      if (ctx) rpc.noteBlock(ctx.peerId.toString(), page.timestamp);
       rpc.emit(message);
       log.debug(
         `tip block #${page.height} ${short(page.blockId)} ` +
@@ -238,7 +238,10 @@ const runStart = async (): Promise<void> => {
     ...new Map(
       [...node.swarm.getConnections()].map(connection => [
         connection.remotePeer.toString(),
-        {id: connection.remotePeer.toString()},
+        {
+          id: connection.remotePeer.toString(),
+          since: connection.timeline.open,
+        },
       ]),
     ).values(),
   ];
@@ -259,7 +262,6 @@ const runStart = async (): Promise<void> => {
         await sendAuthenticatedGossip(node.swarm, peer, message);
         sent += 1;
       } catch (err) {
-        rpc.noteFailure(peer.toString());
         log.debug(`broadcast failed ${short(peer.toString())}: ${String(err)}`);
       }
     }

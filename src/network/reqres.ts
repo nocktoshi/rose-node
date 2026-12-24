@@ -24,6 +24,14 @@ import {
   encodeResponse,
 } from './codec.js';
 import type {NockchainRequest, NockchainResponse} from './messages.js';
+import {
+  isTimeoutError,
+  notePeerBytes,
+  notePeerFailure,
+  notePeerProtocol,
+  notePeerRequest,
+  notePeerResponse,
+} from './peer-stats.js';
 import {FRAME_MAX_BYTES, REQ_RES_PROTOCOLS} from './protocol.js';
 import {reqResStats} from './stats.js';
 import type {Swarm} from './swarm.js';
@@ -109,8 +117,15 @@ const handleInbound = async (
   };
   try {
     const reqBytes = await readToEnd(stream, FRAME_MAX_BYTES);
+    notePeerProtocol(ctx.peerId.toString(), ctx.protocol);
     const response = await routeRequest(decodeRequest(reqBytes), ctx, handlers);
-    await writeFrame(stream, encodeResponse(response));
+    const responseBytes = encodeResponse(response);
+    await writeFrame(stream, responseBytes);
+    notePeerBytes(
+      ctx.peerId.toString(),
+      responseBytes.byteLength,
+      reqBytes.byteLength,
+    );
   } catch (err) {
     log.debug(
       `inbound req-res failed from ${shortId(connection.remotePeer.toString())}: ${String(err)}`,
@@ -151,8 +166,17 @@ export const sendRequest = async (
   let stream: Stream | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
+  const started = Date.now();
   const abort = (err: Error): void => {
     if (stream && stream.status === 'open') stream.abort(err);
+  };
+  const peerKey = (): string | undefined => {
+    if (!Array.isArray(peer) && 'toMultihash' in peer) return peer.toString();
+    if (!stream) return undefined;
+    return node
+      .getConnections()
+      .find(connection => connection.streams.includes(stream!))
+      ?.remotePeer.toString();
   };
   let onAbort: (() => void) | undefined;
   try {
@@ -179,15 +203,27 @@ export const sendRequest = async (
         try {
           stream = await node.dialProtocol(peer, [...protocols]);
           if (signal?.aborted) throw abortError(signal);
-          await writeFrame(stream, encodeRequest(request));
+          const id = peerKey();
+          if (!id) throw new Error('missing peer id for request');
+          notePeerProtocol(id, stream.protocol);
+          const payload = encodeRequest(request);
+          notePeerRequest(
+            id,
+            payload.byteLength,
+            request.kind === 'BatchRequest' ? request.items.length : undefined,
+          );
+          await writeFrame(stream, payload);
           const bytes = await readToEnd(stream, FRAME_MAX_BYTES);
           if (bytes.byteLength === 0) throw new Error('empty response');
           const decoded = decodeResponse(bytes);
+          notePeerResponse(id, bytes.byteLength, Date.now() - started);
           log.debug(
             `req-res ${request.kind} ${decoded.kind} (${bytes.byteLength}B)`,
           );
           finish(() => resolve(decoded));
         } catch (err) {
+          const id = peerKey();
+          if (id) notePeerFailure(id, isTimeoutError(err));
           finish(() =>
             reject(err instanceof Error ? err : new Error(String(err))),
           );

@@ -3,8 +3,32 @@
  * peer lists, RPC timings, and a fan-out of effects this process already stored.
  */
 
+import {
+  blockPropagationMs,
+  notePeerBlock,
+  notePeerFailure,
+  peerTraffic,
+  type PeerGeneration,
+} from '../network/peer-stats.js';
+
 export interface ListedPeer {
   readonly id: string;
+  readonly since?: number;
+}
+
+export interface PeerView {
+  readonly id: string;
+  readonly since: number;
+  readonly generation: PeerGeneration;
+  readonly requests: number;
+  readonly bytesSent: number;
+  readonly bytesReceived: number;
+  readonly averageRoundTripMs: number;
+  readonly averageBatchSize: number;
+  readonly failures: number;
+  readonly timeouts: number;
+  readonly blocks: number;
+  readonly averageBlockPropagationMs: number;
 }
 
 export type EffectListener = (effect: Uint8Array) => void;
@@ -29,8 +53,6 @@ export class GrpcRuntime {
 
   private readonly samples = new Map<string, number[]>();
   private readonly seen = new Map<string, number>();
-  private readonly blocks = new Map<string, number>();
-  private readonly failures = new Map<string, number>();
   private readonly listeners = new Set<EffectListener>();
 
   recordRpc(method: string, ms: number): void {
@@ -49,29 +71,38 @@ export class GrpcRuntime {
     };
   }
 
-  noteBlock(peerId: string): void {
-    this.blocks.set(peerId, (this.blocks.get(peerId) ?? 0) + 1);
+  noteBlock(peerId: string, timestamp?: bigint): void {
+    notePeerBlock(
+      peerId,
+      timestamp === undefined ? undefined : blockPropagationMs(timestamp),
+    );
     if (!this.seen.has(peerId)) this.seen.set(peerId, Date.now());
   }
 
-  noteFailure(peerId: string): void {
-    this.failures.set(peerId, (this.failures.get(peerId) ?? 0) + 1);
+  noteFailure(peerId: string, timeout = false): void {
+    notePeerFailure(peerId, timeout);
   }
 
-  peers(): {
-    id: string;
-    since: number;
-    blocks: number;
-    failures: number;
-  }[] {
+  peers(): PeerView[] {
     const now = Date.now();
     return this.listPeers().map(peer => {
-      if (!this.seen.has(peer.id)) this.seen.set(peer.id, now);
+      if (!this.seen.has(peer.id)) {
+        this.seen.set(peer.id, peer.since ?? now);
+      }
+      const traffic = peerTraffic(peer.id);
       return {
         id: peer.id,
-        since: this.seen.get(peer.id) ?? now,
-        blocks: this.blocks.get(peer.id) ?? 0,
-        failures: this.failures.get(peer.id) ?? 0,
+        since: peer.since ?? this.seen.get(peer.id) ?? now,
+        generation: traffic.generation,
+        requests: traffic.requests,
+        bytesSent: traffic.bytesSent,
+        bytesReceived: traffic.bytesReceived,
+        averageRoundTripMs: traffic.averageRoundTripMs,
+        averageBatchSize: traffic.averageBatchSize,
+        failures: traffic.failures,
+        timeouts: traffic.timeouts,
+        blocks: traffic.blocks,
+        averageBlockPropagationMs: traffic.averageBlockPropagationMs,
       };
     });
   }

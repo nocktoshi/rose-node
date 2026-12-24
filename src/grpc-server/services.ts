@@ -287,16 +287,21 @@ export const dispatchMetrics = (
           collected_at_unix_ms: now.toString(),
           peers: runtime.peers().map(peer => ({
             peer_id: peer.id,
-            protocol_generation: 'PEER_REQ_RES_GENERATION_GEN2',
-            request_count: '0',
-            bytes_sent: '0',
-            bytes_received: '0',
-            average_round_trip_ms: 0,
-            average_batch_size: 0,
+            protocol_generation:
+              peer.generation === 2
+                ? 'PEER_REQ_RES_GENERATION_GEN2'
+                : peer.generation === 1
+                  ? 'PEER_REQ_RES_GENERATION_GEN1'
+                  : 'PEER_REQ_RES_GENERATION_UNSPECIFIED',
+            request_count: peer.requests.toString(),
+            bytes_sent: peer.bytesSent.toString(),
+            bytes_received: peer.bytesReceived.toString(),
+            average_round_trip_ms: peer.averageRoundTripMs,
+            average_batch_size: peer.averageBatchSize,
             failure_count: peer.failures.toString(),
-            timeout_count: '0',
+            timeout_count: peer.timeouts.toString(),
             blocks_received: peer.blocks.toString(),
-            average_block_propagation_ms: 0,
+            average_block_propagation_ms: peer.averageBlockPropagationMs,
             connection_duration_seconds: Math.floor(
               (now - peer.since) / 1000,
             ).toString(),
