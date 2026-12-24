@@ -8,13 +8,12 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "build:proto": "bash ./scripts/generate-proto.sh",
-    "ci": "npm run build:proto && npm run build"
+    "build:proto": "bash ./scripts/generate-proto.sh"
   },
   "dependencies": {
     "google-protobuf": "4.0.3",
-    "react": "19.2.7",
-    "react-dom": "19.2.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "react-router-dom": "7.18.8"
   },
   "devDependencies": {
@@ -24,6 +23,6 @@
     "@vitejs/plugin-react": "5.2.0",
     "protoc-gen-js": "4.0.3",
     "typescript": "6.0.3",
-    "vite": "8.4.4"
+    "vite": "8.4.6"
   }
 }
