@@ -229,6 +229,19 @@ describe('syncOnce', () => {
     expect(planSync(store).missing).toBe(0);
   });
 
+  it('splits chunks when the fetcher prefers single blocks', async () => {
+    const seen: number[] = [];
+    const fetch: SyncFetcher = async (start, len) => {
+      seen.push(len);
+      return chainFetcher()(start, len);
+    };
+    fetch.preferredLen = () => 1;
+    const res = await syncOnce(store, fetch, {concurrency: 2, rangeLen: 4});
+    expect(res.stopped).toBe('caught up');
+    expect(seen.every(len => len === 1)).toBe(true);
+    expect(planSync(store).missing).toBe(0);
+  });
+
   it('stops cleanly when aborted', async () => {
     const abort = new AbortController();
     const fetch: SyncFetcher = async (start, len) => {

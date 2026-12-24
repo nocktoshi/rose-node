@@ -28,10 +28,16 @@ export type {SyncPlan, SyncRange} from './plan.js';
 const MAX_RANGE = 32;
 const MIN_RANGE = 1;
 const RANGE_TIMEOUT_MS = 30_000;
+const SINGLE_TIMEOUT_MS = 12_000;
+const RANGE_HEDGE_MS = 8_000;
+const UNPROVEN_RANGE_TIMEOUT_MS = 10_000;
+const UNPROVEN_SINGLE_TIMEOUT_MS = 5_000;
+const SINGLE_CONCURRENCY = 6;
 const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 2;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
+const HEDGE_ABORT = new Error('hedged');
 
 export interface FetchedTx {
   readonly txId: string;
@@ -49,10 +55,12 @@ export interface SyncChunk {
   readonly len: number;
 }
 
-export type SyncFetcher = (
+export type SyncFetcher = ((
   start: bigint,
   len: number,
-) => Promise<readonly FetchedBlock[]>;
+) => Promise<readonly FetchedBlock[]>) & {
+  preferredLen?: () => number;
+};
 
 export interface SyncOptions {
   readonly signal?: AbortSignal;
@@ -147,6 +155,7 @@ const fetchFromPeer = async (
   start: bigint,
   len: number,
   signal?: AbortSignal,
+  timeoutMs = len === 1 ? SINGLE_TIMEOUT_MS : RANGE_TIMEOUT_MS,
 ): Promise<FetchedBlock[]> => {
   const message =
     len === 1
@@ -156,7 +165,7 @@ const fetchFromPeer = async (
     node,
     peer,
     [{itemId: 0, message}],
-    RANGE_TIMEOUT_MS,
+    timeoutMs,
     signal,
   );
   if (response.kind !== 'BatchResult') {
@@ -175,47 +184,6 @@ const fetchFromPeer = async (
     throw new Error(`range #${start}+${len} short ${blocks.length}`);
   }
   return blocks;
-};
-
-const fetchByHeight = async (
-  node: Swarm,
-  peer: PeerId,
-  start: bigint,
-  len: number,
-  signal?: AbortSignal,
-): Promise<FetchedBlock[]> => {
-  const items = [];
-  for (let i = 0; i < len; i++) {
-    items.push({
-      itemId: i,
-      message: blockWithTxsByHeightMessage(start + BigInt(i)),
-    });
-  }
-  const response = await sendBatchItems(
-    node,
-    peer,
-    items,
-    RANGE_TIMEOUT_MS,
-    signal,
-  );
-  if (response.kind !== 'BatchResult') {
-    throw new Error(`expected BatchResult, got ${response.kind}`);
-  }
-  const found = new Map<number, FetchedBlock>();
-  for (const item of response.results) {
-    if (item.status !== 'Result') continue;
-    const blocks = await blocksFromEnvelope(item.envelope);
-    const block = blocks[0];
-    if (block) found.set(item.itemId, block);
-    await yieldLoop();
-  }
-  const out: FetchedBlock[] = [];
-  for (let i = 0; i < len; i++) {
-    const block = found.get(i);
-    if (!block) throw new Error(`missing #${start + BigInt(i)}`);
-    out.push(block);
-  }
-  return out;
 };
 
 const errorText = (err: unknown): string => {
@@ -263,8 +231,24 @@ const peerRefused = (err: unknown): boolean => {
   );
 };
 
-const skipByHeight = (err: unknown): boolean =>
-  transportFailed(err) || peerRefused(err);
+const mergeSignals = (
+  a?: AbortSignal,
+  b?: AbortSignal,
+): AbortSignal | undefined => {
+  if (!a) return b;
+  if (!b) return a;
+  return AbortSignal.any([a, b]);
+};
+
+const hedgedAway = (err: unknown): boolean =>
+  errorText(err).includes('hedged') || err === HEDGE_ABORT;
+
+const throwIfAborted = (signal?: AbortSignal): void => {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException('This operation was aborted', 'AbortError');
+};
 
 const peerKey = (peer: PeerId): string => peer.toString();
 
@@ -275,6 +259,8 @@ export const peerRangeFetcher = (
   signal?: AbortSignal,
 ): SyncFetcher => {
   let cursor = 0;
+  let rangeFails = 0;
+  let rangeOks = 0;
   const inflight = new Map<string, number>();
   const coolUntil = new Map<string, number>();
   const successes = new Map<string, number>();
@@ -292,6 +278,8 @@ export const peerRangeFetcher = (
     coolUntil.set(key, Date.now() + ms);
     log.debug(`peer ${peerTag} cooling down after ${reason}`);
   };
+
+  const preferSingles = (): boolean => rangeFails >= 2 && rangeFails > rangeOks;
 
   const orderedPeers = (peers: readonly PeerId[]): PeerId[] => {
     const now = Date.now();
@@ -312,72 +300,65 @@ export const peerRangeFetcher = (
     });
   };
 
-  return async (start, len) => {
-    if (signal?.aborted) {
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException('This operation was aborted', 'AbortError');
-    }
+  const fetchAcrossPeers = async (
+    start: bigint,
+    len: number,
+    reqSignal?: AbortSignal,
+  ): Promise<FetchedBlock[]> => {
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
     let lastError: unknown;
     for (const peer of orderedPeers(peers)) {
-      if (signal?.aborted) {
-        throw signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException('This operation was aborted', 'AbortError');
-      }
+      throwIfAborted(reqSignal);
       const key = peerKey(peer);
       const peerTag = shortId(key);
       const t0 = Date.now();
       bump(inflight, key, 1);
       try {
-        try {
-          const blocks = await fetchFromPeer(node, peer, start, len, signal);
-          successes.set(key, (successes.get(key) ?? 0) + 1);
-          coolUntil.delete(key);
-          log.debug(
-            `fetched #${start}+${len} from ${peerTag} ` +
-              `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
-          );
-          return blocks;
-        } catch (err) {
-          lastError = err;
-          log.debug(
-            `range #${start}+${len} from ${peerTag} failed: ${String(err)}`,
-          );
-          if (signal?.aborted || abortedError(err)) throw err;
-          if (skipByHeight(err)) {
-            coolPeer(
-              key,
-              peerTag,
-              transportFailed(err) ? 'transport failure' : 'refusal',
-            );
-            continue;
+        const proven = (successes.get(key) ?? 0) > 0;
+        const timeoutMs =
+          len === 1
+            ? proven
+              ? SINGLE_TIMEOUT_MS
+              : UNPROVEN_SINGLE_TIMEOUT_MS
+            : proven
+              ? RANGE_TIMEOUT_MS
+              : UNPROVEN_RANGE_TIMEOUT_MS;
+        const blocks = await fetchFromPeer(
+          node,
+          peer,
+          start,
+          len,
+          reqSignal,
+          timeoutMs,
+        );
+        successes.set(key, (successes.get(key) ?? 0) + 1);
+        coolUntil.delete(key);
+        log.debug(
+          `fetched #${start}+${len} from ${peerTag} ` +
+            `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
+        );
+        return blocks;
+      } catch (err) {
+        lastError = err;
+        log.debug(
+          `${len === 1 ? 'single' : 'range'} #${start}+${len} from ${peerTag} failed: ${String(err)}`,
+        );
+        if (hedgedAway(err)) {
+          if ((successes.get(key) ?? 0) === 0) {
+            coolPeer(key, peerTag, 'slow first response');
           }
-          try {
-            const blocks = await fetchByHeight(node, peer, start, len, signal);
-            successes.set(key, (successes.get(key) ?? 0) + 1);
-            coolUntil.delete(key);
-            log.debug(
-              `fetched #${start}+${len} by height from ${peerTag} ` +
-                `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
-            );
-            return blocks;
-          } catch (fallback) {
-            lastError = fallback;
-            if (signal?.aborted || abortedError(fallback)) throw fallback;
-            if (skipByHeight(fallback) || peerRefused(fallback)) {
-              coolPeer(
-                key,
-                peerTag,
-                transportFailed(fallback) ? 'transport failure' : 'refusal',
-              );
-            }
-            log.debug(
-              `by-height #${start}+${len} from ${peerTag} failed: ${String(fallback)}`,
-            );
-          }
+          throw err;
+        }
+        if (reqSignal?.aborted || abortedError(err)) {
+          throw err;
+        }
+        if (transportFailed(err) || peerRefused(err)) {
+          coolPeer(
+            key,
+            peerTag,
+            transportFailed(err) ? 'transport failure' : 'refusal',
+          );
         }
       } finally {
         bump(inflight, key, -1);
@@ -387,6 +368,89 @@ export const peerRangeFetcher = (
       ? lastError
       : new Error('all peers failed');
   };
+
+  const fetchSingles = async (
+    start: bigint,
+    len: number,
+    reqSignal?: AbortSignal,
+  ): Promise<FetchedBlock[]> => {
+    const out: FetchedBlock[] = new Array(len);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < len) {
+        throwIfAborted(reqSignal);
+        const i = next;
+        next += 1;
+        const blocks = await fetchAcrossPeers(start + BigInt(i), 1, reqSignal);
+        const block = blocks[0];
+        if (!block) throw new Error(`missing #${start + BigInt(i)}`);
+        out[i] = block;
+      }
+    };
+    const n = Math.min(SINGLE_CONCURRENCY, len);
+    await Promise.all(Array.from({length: n}, () => worker()));
+    return out;
+  };
+
+  const fetch: SyncFetcher = async (start, len) => {
+    throwIfAborted(signal);
+    if (len === 1 || preferSingles()) {
+      if (preferSingles() && len > 1) {
+        log.debug(`using singles for #${start}+${len}`);
+      }
+      return fetchSingles(start, len, signal);
+    }
+
+    const rangeAc = new AbortController();
+    const singleAc = new AbortController();
+    const rangeSignal = mergeSignals(signal, rangeAc.signal);
+    const singleSignal = mergeSignals(signal, singleAc.signal);
+
+    const rangeP = fetchAcrossPeers(start, len, rangeSignal).then(
+      blocks => {
+        rangeOks += 1;
+        rangeFails = Math.max(0, rangeFails - 1);
+        return blocks;
+      },
+      err => {
+        if (!hedgedAway(err) && !signal?.aborted) rangeFails += 1;
+        throw err;
+      },
+    );
+    void rangeP.catch(() => undefined);
+
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    const hedgeWait = new Promise<'hedge'>(resolve => {
+      hedgeTimer = setTimeout(() => resolve('hedge'), RANGE_HEDGE_MS);
+    });
+
+    try {
+      const first = await Promise.race([
+        rangeP.then(blocks => ({kind: 'range' as const, blocks})),
+        hedgeWait.then(() => ({kind: 'hedge' as const})),
+      ]);
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (first.kind === 'range') return first.blocks;
+
+      log.debug(`range #${start}+${len} slow; hedging with singles`);
+      const singlesP = fetchSingles(start, len, singleSignal);
+      void singlesP.catch(() => undefined);
+      const blocks = await Promise.any([rangeP, singlesP]);
+      rangeAc.abort(HEDGE_ABORT);
+      singleAc.abort(HEDGE_ABORT);
+      return blocks;
+    } catch (err) {
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      rangeAc.abort(HEDGE_ABORT);
+      singleAc.abort(HEDGE_ABORT);
+      if (signal?.aborted || abortedError(err)) throw err;
+      log.debug(`range #${start}+${len} failed; falling back to singles`);
+      return fetchSingles(start, len, signal);
+    }
+  };
+
+  fetch.preferredLen = () => (preferSingles() ? 1 : MAX_RANGE);
+  return fetch;
 };
 
 const checkLinks = (
@@ -537,8 +601,19 @@ const runPipeline = async (
     !aborted(options.signal)
   ) {
     while (pending.length > 0 && inflight.size < concurrency) {
-      const chunk = pending.shift();
-      if (chunk) launch(chunk);
+      const next = pending.shift();
+      if (!next) break;
+      const want = Math.min(
+        next.len,
+        Math.max(MIN_RANGE, fetchRange.preferredLen?.() ?? next.len),
+      );
+      if (want < next.len) {
+        pending.unshift({
+          start: next.start + BigInt(want),
+          len: next.len - want,
+        });
+      }
+      launch({start: next.start, len: want});
     }
 
     const lowestReady = [...ready.values()].sort((a, b) =>
