@@ -41,5 +41,5 @@ Explorer `.proto` files live in `website/proto` and are copied from the node's `
 
 ```sh
 npm install
-npm run generate:proto
+npm run build:proto
 ```

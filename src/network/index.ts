@@ -12,12 +12,15 @@ export {loadOrCreateIdentity} from './identity.js';
 export {
   DEFAULT_QUIC_LISTEN,
   FRAME_MAX_BYTES,
+  PEER_RESEED_INTERVAL_MS,
   PROTOCOL,
   MAINNET_BACKBONE_NODES,
   REQ_RES_PROTOCOLS,
 } from './protocol.js';
 export {createSwarm, dialAddrs} from './swarm.js';
 export type {Swarm, SwarmOptions} from './swarm.js';
+export {reseedSwarmWhenEmpty, reseedWhenEmpty} from './maintain.js';
+export type {PeerReseeder, ReseedEmptyDeps} from './maintain.js';
 export {registerReqRes, sendRequest} from './reqres.js';
 export type {PeerContext, ReqResHandlers} from './reqres.js';
 export {buildRequestChallenge} from './pow.js';

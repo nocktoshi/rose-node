@@ -7,7 +7,6 @@
  */
 
 import {quic} from '@chainsafe/libp2p-quic';
-import {bootstrap} from '@libp2p/bootstrap';
 import {identify} from '@libp2p/identify';
 import type {PrivateKey} from '@libp2p/interface';
 import {kadDHT} from '@libp2p/kad-dht';
@@ -15,14 +14,15 @@ import {ping} from '@libp2p/ping';
 import {multiaddr, type Multiaddr} from '@multiformats/multiaddr';
 import {createLibp2p} from 'libp2p';
 import {log, shortId} from '../log.js';
-import {resolveBootstrap} from './dnsaddr.js';
 import {loadOrCreateIdentity} from './identity.js';
 import {
   DEFAULT_QUIC_LISTEN,
   PROTOCOL,
-  MAINNET_BACKBONE_NODES,
   SWARM_IDLE_TIMEOUT_MS,
 } from './protocol.js';
+
+/** Prefix `keep-alive` tells libp2p's reconnect queue to redial on disconnect. */
+const KEEP_ALIVE_TAG = 'keep-alive-nockchain';
 
 export interface SwarmOptions {
   /** Explicit Ed25519 private key; takes precedence over `identityPath`. */
@@ -31,8 +31,6 @@ export interface SwarmOptions {
   identityPath?: string;
   /** QUIC listen multiaddrs (default: ephemeral UDP port). */
   listen?: string[];
-  /** Bootstrap multiaddrs, possibly `/dnsaddr/...` (default: mainnet backbone). */
-  bootstrap?: readonly string[];
 }
 
 export type Swarm = Awaited<ReturnType<typeof createSwarm>>;
@@ -44,18 +42,12 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       ? await loadOrCreateIdentity(opts.identityPath)
       : undefined);
 
-  const bootstrapList = await resolveBootstrap(
-    opts.bootstrap ?? MAINNET_BACKBONE_NODES,
-  );
-
   const node = await createLibp2p({
     ...(privateKey ? {privateKey} : {}),
     addresses: {listen: opts.listen ?? [DEFAULT_QUIC_LISTEN]},
     transports: [quic()],
     // QUIC provides transport security and stream multiplexing, so no separate
     // connection encrypters / muxers are required.
-    peerDiscovery:
-      bootstrapList.length > 0 ? [bootstrap({list: bootstrapList})] : [],
     connectionManager: {
       maxConnections: 64,
     },
@@ -79,10 +71,32 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
     ).join(', ')}`,
   );
   node.addEventListener('peer:connect', event => {
-    log.debug(`peer connect ${shortId(event.detail.toString())}`);
+    const peerId = event.detail;
+    log.debug(`peer connect ${shortId(peerId.toString())}`);
+    // js-libp2p only auto-redials peers tagged keep-alive.
+    void node.peerStore
+      .merge(peerId, {
+        tags: {[KEEP_ALIVE_TAG]: {value: 50}},
+      })
+      .catch(err => {
+        log.debug(
+          `keep-alive tag failed ${shortId(peerId.toString())}: ${String(err)}`,
+        );
+      });
   });
   node.addEventListener('peer:disconnect', event => {
     log.debug(`peer disconnect ${shortId(event.detail.toString())}`);
+  });
+  // Discovery only records peers; the application still has to dial them.
+  node.addEventListener('peer:discovery', event => {
+    const peer = event.detail;
+    if (node.getConnections(peer.id).length > 0) return;
+    const target = peer.multiaddrs.length > 0 ? peer.multiaddrs : peer.id;
+    void node.dial(target).catch(err => {
+      log.debug(
+        `discovery dial failed ${shortId(peer.id.toString())}: ${String(err)}`,
+      );
+    });
   });
 
   return node;

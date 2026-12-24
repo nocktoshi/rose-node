@@ -14,7 +14,9 @@ import {
   dialAddrs,
   MAINNET_BACKBONE_NODES,
   registerReqRes,
+  reseedSwarmWhenEmpty,
   resolveBootstrap,
+  type PeerReseeder,
   type Swarm,
 } from '../network/index.js';
 import {BlockStore} from '../storage/index.js';
@@ -70,7 +72,6 @@ export const createRoseNode = async (
 
   const swarm = await createSwarm({
     identityPath: join(config.dataDir, 'identity.key'),
-    ...(config.bootstrap ? {bootstrap: config.bootstrap} : {}),
     ...(config.listen ? {listen: config.listen} : {}),
   });
 
@@ -79,6 +80,7 @@ export const createRoseNode = async (
   });
 
   const bootstrap = config.bootstrap ?? MAINNET_BACKBONE_NODES;
+  let peers: PeerReseeder | undefined;
 
   return {
     swarm,
@@ -89,9 +91,13 @@ export const createRoseNode = async (
       log.debug(`bootstrap ${addrs.length} resolved addr(s)`);
       const dialed = await dialAddrs(swarm, addrs);
       log.debug(`dialed ${dialed.length}/${addrs.length} bootstrap addr(s)`);
+      peers = reseedSwarmWhenEmpty(swarm, bootstrap);
+      if (dialed.length === 0) await peers.tick();
       return dialed.map(a => a.toString());
     },
     stop: async (): Promise<void> => {
+      peers?.stop();
+      peers = undefined;
       await swarm.stop();
     },
     closeStore: async (): Promise<void> => {

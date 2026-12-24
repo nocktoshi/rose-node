@@ -234,10 +234,14 @@ const runStart = async (): Promise<void> => {
   const dialed = await node.start();
   log.debug(`dialed ${dialed.length} backbone addr(s)`);
 
-  rpc.listPeers = () =>
-    [...node.swarm.getConnections()].map(connection => ({
-      id: connection.remotePeer.toString(),
-    }));
+  rpc.listPeers = () => [
+    ...new Map(
+      [...node.swarm.getConnections()].map(connection => [
+        connection.remotePeer.toString(),
+        {id: connection.remotePeer.toString()},
+      ]),
+    ).values(),
+  ];
   rpc.broadcast = async message => {
     const peers = [
       ...new Map(

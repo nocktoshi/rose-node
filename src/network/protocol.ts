@@ -52,3 +52,6 @@ export const DEFAULT_QUIC_LISTEN = '/ip4/0.0.0.0/udp/0/quic-v1';
 
 /** Connection idle timeout (`SWARM_IDLE_TIMEOUT`, 180s). */
 export const SWARM_IDLE_TIMEOUT_MS = 180_000;
+
+/** How often to redial bootstrap while the swarm has no connections. */
+export const PEER_RESEED_INTERVAL_MS = 15_000;
