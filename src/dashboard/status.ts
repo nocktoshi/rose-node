@@ -53,7 +53,7 @@ export const runStatus = async (options: StatusOptions): Promise<number> => {
     try {
       return await fetchMetrics(options);
     } catch {
-      throw new Error('rose-node is not running');
+      throw new Error('error fetching metrics');
     }
   };
 
