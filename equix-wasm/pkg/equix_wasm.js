@@ -4,7 +4,7 @@
  * Solve an EquiX challenge. Returns the 16-byte solution for the first
  * solution found, or `null` if this challenge has none (caller bumps the
  * nonce and retries).
- * @param {Uint8Array} challenge
+ * @param {Uint8Array | number[]} challenge
  * @returns {Uint8Array | undefined}
  */
 function solve(challenge) {
@@ -22,15 +22,22 @@ exports.solve = solve;
 
 /**
  * Verify a 16-byte EquiX solution against a challenge.
- * @param {Uint8Array} challenge
- * @param {Uint8Array} solution
+ * @param {Uint8Array | number[]} challenge
+ * @param {Uint8Array | number[]} solution
  * @returns {boolean}
  */
 function verify(challenge, solution) {
-    const ptr0 = passArray8ToWasm0(challenge, wasm.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(solution, wasm.__wbindgen_malloc);
-    const len1 = WASM_VECTOR_LEN;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passArray8ToWasm0(challenge, wasm.__wbindgen_malloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passArray8ToWasm0(solution, wasm.__wbindgen_malloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
     const ret = wasm.verify(ptr0, len0, ptr1, len1);
     return ret !== 0;
 }
@@ -40,12 +47,11 @@ function __wbg_get_imports() {
         __proto__: null,
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
-            const offset = table.grow(4);
             table.set(0, undefined);
-            table.set(offset + 0, undefined);
-            table.set(offset + 1, null);
-            table.set(offset + 2, true);
-            table.set(offset + 3, false);
+            table.set(1024, undefined);
+            table.set(1025, null);
+            table.set(1026, true);
+            table.set(1027, false);
         },
     };
     return {
