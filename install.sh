@@ -12,7 +12,7 @@ DASHBOARD_PORT="${ROSE_NODE_DASHBOARD_PORT:-8787}"
 GRPC_PORT="${ROSE_NODE_GRPC_PORT:-50051}"
 BIND="${ROSE_NODE_BIND:-127.0.0.1}"
 DATA="${ROSE_NODE_DATA:-/var/lib/rose-node}"
-WRAPPER_URL="${ROSE_NODE_WRAPPER_URL:-https://raw.githubusercontent.com/nocktoshi/rose-node/main/scripts/rose-node}"
+SCRIPT_URL="${ROSE_NODE_SCRIPT_URL:-https://raw.githubusercontent.com/nocktoshi/rose-node/main/scripts/rose-node}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run this as root: curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh" >&2
@@ -33,19 +33,6 @@ if ! docker pull "$IMAGE"; then
   exit 1
 fi
 
-# A previous container may have kept /data on an anonymous volume. If the
-# host index is still empty, copy that store forward so a new image resumes
-# the history sync instead of starting again at block 0.
-if docker ps -a --format '{{.Names}}' | grep -qx "$NAME"; then
-  previous=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$NAME")
-  if [ -n "$previous" ] && [ "$previous" != "$DATA" ] && [ ! -e "$DATA/index" ] && [ -d "$previous" ]; then
-    echo "Keeping the existing index from ${previous}..."
-    cp -a "$previous"/. "$DATA"/
-  fi
-  docker stop -t 30 "$NAME" >/dev/null || true
-  docker rm "$NAME" >/dev/null
-fi
-
 docker run -d \
   --name "$NAME" \
   --restart unless-stopped \
@@ -58,7 +45,7 @@ echo "Installing rose-node command..."
 if [ -f "$(dirname "$0")/scripts/rose-node" ]; then
   cp "$(dirname "$0")/scripts/rose-node" /usr/local/bin/rose-node
 else
-  curl -fsSL "$WRAPPER_URL" -o /usr/local/bin/rose-node
+  curl -fsSL "$SCRIPT_URL" -o /usr/local/bin/rose-node
 fi
 chmod 755 /usr/local/bin/rose-node
 
@@ -88,4 +75,5 @@ echo "  grpc:      ${BIND}:${GRPC_PORT}"
 echo "  data:      ${DATA}"
 echo "  rose-node status"
 echo "  rose-node start"
-echo "Re-run this script to update the container. The index is kept."
+echo "  rose-node update"
+echo "Run \`rose-node update\` to pull a newer image. The index is kept."

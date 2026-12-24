@@ -75,9 +75,10 @@ rose-node status
 rose-node status --watch
 rose-node status --tui
 rose-node stop
+rose-node update
 ```
 
-The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the installer again to pull a newer image.
+The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. `rose-node update` pulls that image and recreates the container; `/var/lib/rose-node` is kept.
 
 ## Run
 
@@ -104,10 +105,11 @@ Environment:
 - `ROSE_NODE_MAX_MEMPOOL` — cap on indexed transactions (FIFO eviction;
   default 50,000, `0` = unbounded).
 - `ROSE_NODE_DEBUG=1` — verbose debug logs (peers, gossip, sync fetches, PoW).
-  Off by default. Locally: `ROSE_NODE_DEBUG=1 node dist/bin/rose-node.js start`.
-  Docker install: recreate the container with
-  `ROSE_NODE_DEBUG=1 sudo rose-node start`, then `sudo docker logs -f rose-node`.
-  An already-created container keeps the env from its first `docker run`.
+  Off by default for a local process: `ROSE_NODE_DEBUG=1 node dist/bin/rose-node.js start`.
+  The Docker image currently defaults this to `1` while the node is in
+  development. View them with `sudo docker logs -f rose-node`. Set
+  `ROSE_NODE_DEBUG=0` to disable. Recreate the container after changing the
+  env; an already-created container keeps the env from its first `docker run`.
 - `ROSE_NODE_DASHBOARD_PORT` — status page (default `8787`, `0` disables).
   Open `http://127.0.0.1:8787` for tip height, backfill progress, gossip, memory, and CPU.
 - `ROSE_NODE_DASHBOARD_HOST` — dashboard listen address (default `127.0.0.1`).

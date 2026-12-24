@@ -8,6 +8,7 @@ DASHBOARD_PORT="${ROSE_NODE_DASHBOARD_PORT:-8787}"
 GRPC_PORT="${ROSE_NODE_GRPC_PORT:-50051}"
 BIND="${ROSE_NODE_BIND:-127.0.0.1}"
 DATA="${ROSE_NODE_DATA:-/var/lib/rose-node}"
+DEBUG="${ROSE_NODE_DEBUG:-1}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Must run as root: sudo rose-node start" >&2
@@ -36,17 +37,12 @@ need_docker() {
 
 start_container() {
   mkdir -p "$DATA"
-  debug_args=""
-  if [ "${ROSE_NODE_DEBUG:-}" = "1" ]; then
-    debug_args="-e ROSE_NODE_DEBUG=1"
-  fi
-  # shellcheck disable=SC2086
   docker run -d \
     --name "$NAME" \
     --restart unless-stopped \
     -p "${BIND}:${DASHBOARD_PORT}:8787" \
     -p "${BIND}:${GRPC_PORT}:50051" \
-    $debug_args \
+    -e "ROSE_NODE_DEBUG=${DEBUG}" \
     -v "${DATA}:/data" \
     "$IMAGE" >/dev/null
 }
@@ -74,6 +70,20 @@ case "$cmd" in
     docker stop -t 30 "$NAME" >/dev/null
     echo "rose-node stopped"
     ;;
+  update)
+    need_docker
+    if running; then
+      docker stop -t 30 "$NAME" >/dev/null
+      echo "rose-node stopped"
+    fi
+    echo "Pulling ${IMAGE}..."
+    docker pull "$IMAGE"
+    if exists; then
+      docker rm "$NAME" >/dev/null
+    fi
+    start_container
+    echo "🌹 🌹 🌹 rose-node started! 🌹 🌹 🌹 "
+    ;;
   status)
     need_docker
     if ! running; then
@@ -92,13 +102,14 @@ case "$cmd" in
   ""|help|--help)
     echo "rose-node start          start the node and sync"
     echo "rose-node stop           stop the node"
+    echo "rose-node update         stop, pull a new image, and start"
     echo "rose-node status         show sync progress"
     echo "rose-node status --watch keep the progress line updated"
     echo "rose-node status --tui   open the terminal dashboard"
     ;;
   *)
     echo "unknown command: $cmd" >&2
-    echo "try: rose-node start | stop | status" >&2
+    echo "try: rose-node start | stop | update | status" >&2
     exit 1
     ;;
 esac
