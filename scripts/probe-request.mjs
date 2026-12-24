@@ -10,7 +10,7 @@ import {
   blockWithTxsByHeightMessage,
   createSwarm,
   dialAddrs,
-  REALNET_BACKBONE_NODES,
+  MAINNET_BACKBONE_NODES,
   registerReqRes,
   resolveBootstrap,
   sendBlockRequest,
@@ -22,7 +22,7 @@ const HEIGHT = BigInt(process.argv[2] ?? '86000');
 const node = await createSwarm({});
 console.log('peer id', node.peerId.toString());
 await registerReqRes(node, {});
-await dialAddrs(node, await resolveBootstrap(REALNET_BACKBONE_NODES));
+await dialAddrs(node, await resolveBootstrap(MAINNET_BACKBONE_NODES));
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Wait up to ~20s for a handful of peers.

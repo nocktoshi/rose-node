@@ -1,5 +1,5 @@
 /**
- * Realnet canonical block ids for heights 126,000 through 154,499.
+ * Mainnet canonical block ids for heights 126,000 through 154,499.
  * Generated from nockchain `hoon/dat/legacy-ai-checkpoint-chunks`.
  */
 

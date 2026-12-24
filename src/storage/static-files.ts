@@ -137,6 +137,7 @@ export class StaticFiles {
 
   close(): void {
     if (this.fd !== null) {
+      fsyncSync(this.fd);
       closeSync(this.fd);
       this.fd = null;
     }

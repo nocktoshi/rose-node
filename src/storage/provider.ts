@@ -284,6 +284,14 @@ export class BlockStore {
     return locator ? this.bodies.read(locator) : undefined;
   }
 
+  hasBody(blockId: string): boolean {
+    return this.locators.get(blockId) !== undefined;
+  }
+
+  hasNoteDelta(blockId: string): boolean {
+    return this.noteDeltas.get(blockId) !== undefined;
+  }
+
   getCanonicalId(height: bigint): string | undefined {
     return this.canonical.get(Number(height));
   }
@@ -339,13 +347,44 @@ export class BlockStore {
     return true;
   }
 
-  /** Drop oldest transactions until the mempool is within its cap. */
+  /**
+   * Store confirmed block transactions in one LMDB write. These bodies stay
+   * out of the mempool FIFO so the cap cannot delete them.
+   */
+  putTxs(txs: readonly {txId: string; body: Uint8Array}[]): number {
+    let stored = 0;
+    this.env.transactionSync(() => {
+      for (const tx of txs) {
+        if (this.txs.get(tx.txId) === undefined) {
+          void this.txs.put(tx.txId, tx.body);
+          stored += 1;
+        }
+      }
+    });
+    for (const tx of txs) this.protectTx(tx.txId);
+    return stored;
+  }
+
+  /** Keep a confirmed transaction even when the mempool is over its cap. */
+  protectTx(txId: string): void {
+    for (const seq of this.txOrder.getKeys()) {
+      if (this.txOrder.get(seq) !== txId) continue;
+      void this.txOrder.remove(seq);
+      return;
+    }
+  }
+
+  /** Drop oldest unconfirmed transactions until the mempool is within its cap. */
   private evictTxs(): void {
     if (this.maxMempoolTxs <= 0) return; // unbounded
-    while (this.txs.getCount() > this.maxMempoolTxs) {
+    while (this.txOrder.getCount() > this.maxMempoolTxs) {
       const oldestSeq = [...this.txOrder.getKeys({limit: 1})][0];
       if (oldestSeq === undefined) break;
       const txId = this.txOrder.get(oldestSeq);
+      if (txId !== undefined && this.txBlocks.get(txId) !== undefined) {
+        void this.txOrder.remove(oldestSeq);
+        continue;
+      }
       this.env.transactionSync(() => {
         if (txId !== undefined) void this.txs.remove(txId);
         void this.txOrder.remove(oldestSeq);

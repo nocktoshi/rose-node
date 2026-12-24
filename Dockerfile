@@ -22,4 +22,4 @@ ENV ROSE_NODE_DASHBOARD_PORT=8787
 ENV ROSE_NODE_GRPC_PORT=50051
 EXPOSE 8787 50051
 VOLUME /data
-CMD ["node", "dist/bin/rose-node.js"]
+CMD ["node", "dist/bin/rose-node.js", "start"]

@@ -115,8 +115,12 @@ const buildResultItem = (r: ResultVec): BatchResultItem => {
     itemId: r.item_id,
     status: pascal(r.status) as BatchResultItem['status'],
   };
-  if (r.error != null) item.error = pascal(r.error) as BatchResultItem['error'];
-  if (r.envelope != null) item.envelope = buildEnvelope(r.envelope);
+  if (r.error !== null && r.error !== undefined) {
+    item.error = pascal(r.error) as BatchResultItem['error'];
+  }
+  if (r.envelope !== null && r.envelope !== undefined) {
+    item.envelope = buildEnvelope(r.envelope);
+  }
   return item;
 };
 

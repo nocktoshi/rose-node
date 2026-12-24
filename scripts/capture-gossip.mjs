@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {
   createSwarm,
   dialAddrs,
-  REALNET_BACKBONE_NODES,
+  MAINNET_BACKBONE_NODES,
   registerReqRes,
   resolveBootstrap,
 } from '../dist/network/index.js';
@@ -55,7 +55,7 @@ const done = new Promise(resolve => {
   }).then(() => console.log('req-res handler registered'));
 });
 
-const bootstrap = await resolveBootstrap(REALNET_BACKBONE_NODES);
+const bootstrap = await resolveBootstrap(MAINNET_BACKBONE_NODES);
 await dialAddrs(node, bootstrap);
 console.log('dialed backbone, waiting for gossip…');
 

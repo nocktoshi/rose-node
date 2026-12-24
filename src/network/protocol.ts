@@ -27,11 +27,11 @@ export const REQ_RES_PROTOCOLS: readonly string[] = [
 ];
 
 /**
- * Mainnet ("realnet") backbone peers, from nockchain
+ * Mainnet backbone peers, from nockchain
  * `crates/apps/nockchain/src/backbone.rs`. `/dnsaddr` entries are resolved
  * recursively; the rest are dialed as-is.
  */
-export const REALNET_BACKBONE_NODES: readonly string[] = [
+export const MAINNET_BACKBONE_NODES: readonly string[] = [
   '/ip4/216.158.74.98/udp/33000/quic-v1',
   '/ip4/23.252.122.178/udp/33000/quic-v1',
   '/ip4/173.231.48.98/udp/33000/quic-v1',

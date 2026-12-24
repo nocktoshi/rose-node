@@ -12,13 +12,13 @@ export type {
   CrossCheckMismatch,
   CrossCheckResult,
 } from './crosscheck.js';
-export {backfill, peerBlockFetcher, peerRangeFetcher} from './backfill.js';
-export {syncTransactionNotes} from './tx-sync.js';
-export type {TxSyncResult} from './tx-sync.js';
+export {planSync} from './plan.js';
+export type {SyncPlan, SyncRange} from './plan.js';
+export {peerRangeFetcher, sync, syncFromPeers, syncOnce} from './sync.js';
 export type {
-  BackfilledBlock,
-  BackfillOptions,
-  BackfillResult,
-  BlockFetcher,
-  RangeFetcher,
-} from './backfill.js';
+  FetchedBlock,
+  FetchedTx,
+  SyncFetcher,
+  SyncOptions,
+  SyncResult,
+} from './sync.js';

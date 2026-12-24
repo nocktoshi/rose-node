@@ -4,7 +4,7 @@
  * libp2p `/dnsaddr/<host>` entries are resolved by looking up the TXT records
  * at `_dnsaddr.<host>` and following `dnsaddr=` values, which may themselves be
  * further `/dnsaddr/...` indirections, until concrete transport multiaddrs
- * remain. The realnet backbone mixes those names with direct
+ * remain. The mainnet backbone mixes those names with direct
  * `/ip4/.../udp/.../quic-v1` addresses.
  */
 

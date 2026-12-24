@@ -117,9 +117,10 @@ export class IndexValidator implements Validator {
 
     const puzzle = page.puzzle;
     if (puzzle === 'zk' || puzzle === 'ai') {
+      const proofVersion = page.proofVersion;
       if (
-        page.proofVersion == null ||
-        !proofVersionValid(puzzle, page.proofVersion, page.height)
+        typeof proofVersion !== 'number' ||
+        !proofVersionValid(puzzle, proofVersion, page.height)
       ) {
         return fail(
           `proof version ${page.proofVersion} is not valid at height ${page.height}`,

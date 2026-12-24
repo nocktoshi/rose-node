@@ -3,6 +3,7 @@
  * process that owns the swarm; history is read from the block store.
  */
 
+import {planSync, type SyncPlan} from '../node/plan.js';
 import type {BlockStore} from '../storage/index.js';
 
 export interface GossipCounts {
@@ -20,6 +21,10 @@ export interface DashboardEvent {
 export class DashboardState {
   readonly gossip: GossipCounts = {blocks: 0, txs: 0, rejected: 0, errors: 0};
   readonly events: DashboardEvent[] = [];
+  throughput = 0;
+  etaSeconds: number | null = null;
+  synced = false;
+  plan: SyncPlan | null = null;
 
   note(text: string): void {
     this.events.unshift({at: Date.now(), text});
@@ -50,28 +55,27 @@ export interface HistorySpan {
   readonly tipHeight: bigint | null;
   readonly floorHeight: bigint | null;
   readonly indexed: number;
-  /** Share of heights 0..tip present on the contiguous parent walk. */
+  /** Share of heights 0..tip that are fully synced. */
   readonly ratio: number;
+  readonly missing: number;
+  readonly gaps: number;
 }
 
-/** How much of the chain from genesis through the tip is stored without gaps. */
+export interface SyncLive {
+  throughput: number;
+  etaSeconds: number | null;
+  synced: boolean;
+}
+
+/** How much of the chain from genesis through the tip is fully synced. */
 export const historySpan = (store: BlockStore): HistorySpan => {
-  const tip = store.getTip();
-  if (!tip) {
-    return {tipHeight: null, floorHeight: null, indexed: 0, ratio: 0};
-  }
-  let cur = store.getHeader(tip.blockId);
-  let indexed = 0;
-  let floor = tip.height;
-  while (cur) {
-    indexed += 1;
-    floor = cur.height;
-    const parent = store.getHeader(cur.parent);
-    if (!parent || parent.height + 1n !== cur.height) break;
-    cur = parent;
-  }
-  const span = tip.height + 1n;
-  const ratio =
-    span > 0n ? Number((BigInt(indexed) * 10_000n) / span) / 100 : 0;
-  return {tipHeight: tip.height, floorHeight: floor, indexed, ratio};
+  const plan = planSync(store);
+  return {
+    tipHeight: plan.tipHeight,
+    floorHeight: plan.firstMissing ?? (plan.tipHeight === null ? null : 0n),
+    indexed: plan.complete,
+    ratio: plan.percent,
+    missing: plan.missing,
+    gaps: plan.gaps,
+  };
 };

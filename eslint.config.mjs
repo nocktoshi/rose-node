@@ -41,8 +41,6 @@ export default defineConfig([
           singleReturnOnly: false,
         },
       ],
-      // Keep the `x != null` idiom (matches null AND undefined).
-      eqeqeq: ['error', 'always', {null: 'ignore'}],
     },
   },
 ]);

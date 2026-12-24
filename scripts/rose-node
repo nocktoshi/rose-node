@@ -1,0 +1,93 @@
+#!/bin/sh
+# Host operator command. Docker may run the node; this wrapper hides it.
+set -eu
+
+NAME="${ROSE_NODE_NAME:-rose-node}"
+IMAGE="${ROSE_NODE_IMAGE:-ghcr.io/nocktoshi/rose-node:latest}"
+DASHBOARD_PORT="${ROSE_NODE_DASHBOARD_PORT:-8787}"
+GRPC_PORT="${ROSE_NODE_GRPC_PORT:-50051}"
+BIND="${ROSE_NODE_BIND:-127.0.0.1}"
+DATA="${ROSE_NODE_DATA:-/var/lib/rose-node}"
+
+cmd="${1:-}"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
+
+running() {
+  docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null | grep -qx true
+}
+
+exists() {
+  docker ps -a --format '{{.Names}}' | grep -qx "$NAME"
+}
+
+need_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "docker is not installed" >&2
+    exit 1
+  fi
+}
+
+start_container() {
+  mkdir -p "$DATA"
+  docker run -d \
+    --name "$NAME" \
+    --restart unless-stopped \
+    -p "${BIND}:${DASHBOARD_PORT}:8787" \
+    -p "${BIND}:${GRPC_PORT}:50051" \
+    -v "${DATA}:/data" \
+    "$IMAGE" >/dev/null
+}
+
+case "$cmd" in
+  start)
+    need_docker
+    if running; then
+      echo "rose-node is already running"
+      exit 0
+    fi
+    if exists; then
+      docker start "$NAME" >/dev/null
+    else
+      start_container
+    fi
+    echo "🌹 🌹 🌹 rose-node started! 🌹 🌹 🌹 "
+    ;;
+  stop)
+    need_docker
+    if ! running; then
+      echo "rose-node is not running" >&2
+      exit 1
+    fi
+    docker stop -t 30 "$NAME" >/dev/null
+    echo "rose-node stopped"
+    ;;
+  status)
+    need_docker
+    if ! running; then
+      echo "rose-node is not running" >&2
+      exit 1
+    fi
+    tty_flag=""
+    for arg in "$@"; do
+      if [ "$arg" = "--tui" ]; then
+        tty_flag="-it"
+      fi
+    done
+    # shellcheck disable=SC2086
+    docker exec $tty_flag "$NAME" node dist/bin/rose-node.js status "$@"
+    ;;
+  ""|help|--help)
+    echo "rose-node start          start the node and sync"
+    echo "rose-node stop           stop the node"
+    echo "rose-node status         show sync progress"
+    echo "rose-node status --watch keep the progress line updated"
+    echo "rose-node status --tui   open the terminal dashboard"
+    ;;
+  *)
+    echo "unknown command: $cmd" >&2
+    echo "try: rose-node start | stop | status" >&2
+    exit 1
+    ;;
+esac

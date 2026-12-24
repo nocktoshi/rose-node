@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
 import {startDashboard} from '../src/dashboard/server.js';
+import {indexPageTransactions} from '../src/consensus/tx/decode.js';
 import {DashboardState, historySpan} from '../src/dashboard/state.js';
 import type {Page} from '../src/primitives/index.js';
 import {BlockStore} from '../src/storage/index.js';
@@ -14,7 +15,7 @@ const mkPage = (over: Partial<Page>): Page => ({
   hasPow: true,
   parent: 'genesis',
   txIds: [],
-  coinbaseRecipients: 1,
+  coinbaseRecipients: 0,
   timestamp: 1000n,
   epochCounter: 0n,
   target: 100n,
@@ -37,19 +38,17 @@ describe('dashboard', () => {
     store = BlockStore.open(dir);
     const id0 = digestToBase58(digestFromBelts([0n, 1n, 2n, 3n, 4n]));
     const id1 = digestToBase58(digestFromBelts([1n, 1n, 2n, 3n, 4n]));
-    store.acceptBlock(
-      mkPage({blockId: id0, height: 0n, accumulatedWork: 10n}),
-      new Uint8Array([1]),
-    );
-    store.acceptBlock(
-      mkPage({
-        blockId: id1,
-        parent: id0,
-        height: 1n,
-        accumulatedWork: 20n,
-      }),
-      new Uint8Array([2]),
-    );
+    const page0 = mkPage({blockId: id0, height: 0n, accumulatedWork: 10n});
+    const page1 = mkPage({
+      blockId: id1,
+      parent: id0,
+      height: 1n,
+      accumulatedWork: 20n,
+    });
+    store.acceptBlock(page0, new Uint8Array([1]));
+    store.acceptBlock(page1, new Uint8Array([2]));
+    indexPageTransactions(store, page0);
+    indexPageTransactions(store, page1);
     const span = historySpan(store);
     expect(span.tipHeight).toBe(1n);
     expect(span.floorHeight).toBe(0n);

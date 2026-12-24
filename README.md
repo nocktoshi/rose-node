@@ -29,9 +29,9 @@ Verified live against mainnet:
   heaviest chain by accumulated work and resumes from the stored tip on
   restart.
 - **Mempool** — indexes heard transactions (tx-id → raw tx) as they gossip.
-- **Backfill** — walks parent links down from the tip, fetching ancestor blocks
-  via EquiX-PoW'd `BlockByHeight` requests, so the node builds full history below
-  where tip-following started.
+- **Sync** — walks persisted state from block 0, plans missing ranges, and
+  fetches blocks with their transactions in the background until the index is
+  complete.
 - **Verification** — an offline chain-consistency check; full **block-id
   recompute** (`compute-digest`, incl. the STARK `hash-proof` transcript —
   byte-exact against real mainnet blocks); plus an optional cross-check of recent
@@ -52,8 +52,8 @@ Verified live against mainnet:
 | `storage/`      | `StaticFiles` (immutable bodies) + `BlockStore` (LMDB index + mempool) |
 | `pow/` + `equix-wasm/` | EquiX proof-of-work solver (Rust `equix` → WebAssembly)    |
 | `grpc-server/`  | gRPC server (grpc-js) serving public v2 `NockchainBlockService` from the index |
-| `node/`         | `TipFollower` ingest, `backfill`, `NodeBuilder`, `verifyChain` + `crossCheckGrpc` |
-| `bin/`          | `rose-node` CLI (+ `backfill` / `verify` subcommands, `--grpc-port`) |
+| `node/`         | `TipFollower` ingest, `sync`, `NodeBuilder`, `verifyChain` + `crossCheckGrpc` |
+| `bin/`          | `rose-node` CLI (`start` / `stop` / `status` / `verify`) |
 
 The req-res CBOR codec is validated byte-for-byte against nockchain's gen1/gen2
 conformance vectors; `parsePage` and the ingest path are tested against a real
@@ -67,7 +67,17 @@ One command installs Docker if needed, pulls the published image, and leaves the
 curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh
 ```
 
-A fresh index syncs from block 0 and then follows the tip. A later image keeps `/var/lib/rose-node` and resumes that sync from the lowest block already stored. The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the command again to pull a newer image.
+A fresh index syncs from block 0 and then follows the tip. A later image keeps `/var/lib/rose-node` and resumes from the gaps in that store. After install, use the host commands:
+
+```sh
+rose-node start
+rose-node status
+rose-node status --watch
+rose-node status --tui
+rose-node stop
+```
+
+The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. Run the installer again to pull a newer image.
 
 ## Run
 
@@ -78,7 +88,8 @@ npm install
 npm run build:wasm   # builds the EquiX PoW solver (needs the Rust toolchain;
                      # the prebuilt equix-wasm/pkg is committed, so optional)
 npm run build
-node dist/bin/rose-node.js          # connect to mainnet and sync from block 0
+node dist/bin/rose-node.js start    # connect to mainnet and sync from block 0
+node dist/bin/rose-node.js status   # show sync progress
 ```
 
 Environment:
@@ -102,11 +113,11 @@ Environment:
 
 ```sh
 # standard gRPC (HTTP/2) — grpcurl, tonic, grpc-js, generated stubs
-node dist/bin/rose-node.js --grpc-port 50051
+node dist/bin/rose-node.js start --grpc-port 50051
 # grpc-web (+ CORS) — browser clients (connect-web, grpc-web, …)
-node dist/bin/rose-node.js --grpc-web-port 8080
+node dist/bin/rose-node.js start --grpc-web-port 8080
 # both, alongside tip-following
-node dist/bin/rose-node.js --grpc-port 50051 --grpc-web-port 8080
+node dist/bin/rose-node.js start --grpc-port 50051 --grpc-web-port 8080
 ```
 
 Exposes the public v1 and v2 APIs (`NockchainService`, `NockchainBlockService`,
@@ -127,7 +138,7 @@ Metrics and peer stats are this process's counters. Set
 `ROSE_NODE_PRIVATE_GRPC_TOKEN` is set, private calls must send it as
 `authorization`. Env equivalents: `ROSE_NODE_GRPC_PORT`,
 `ROSE_NODE_GRPC_WEB_PORT`, `ROSE_NODE_CORS_ORIGIN` (default `*`).
-`ROSE_NODE_SKIP_CHECKPOINTS=1` turns off the realnet block-id pins for heights
+`ROSE_NODE_SKIP_CHECKPOINTS=1` turns off the mainnet block-id pins for heights
 126,000–154,499.
 
 A browser client points at the grpc-web port:
@@ -157,19 +168,6 @@ the notes.
 `ROSE_NODE_STORE_PROOFS=1` keeps the proof (~116 KB/block), about **23 GB** at
 this height, and is only needed for a validating or block-serving node. The
 mempool is bounded independently.
-
-### Backfill
-
-```sh
-node dist/bin/rose-node.js backfill --max 100   # fetch 100 ancestors below the tip
-node dist/bin/rose-node.js backfill --to 80000  # backfill down to height 80000
-```
-
-Backfill needs an existing tip (run the node first). It walks parent links
-downward in windows of 8 blocks. Each window is one gen2 `BlockByHeight` batch
-(one EquiX proof), with up to three windows in flight across peers. A window is
-stored only when its parent links match, with one file sync and one LMDB
-transaction. Resumable across runs.
 
 ### Verify
 
@@ -220,9 +218,8 @@ not have — so there is **no code to port today**. They are recorded here so th
 fixes get pulled in if rose-node ever grows the corresponding capability:
 
 - **Elders-request cooldown** (dampen identical ancestor requests the kernel
-  re-emits on every duplicate-block poke during a reorg). N/A: `backfill` is a
-  sequential loop (one distinct height per awaited iteration) and rose-node
-  ignores `HeardElders`. _Revisit if backfill becomes concurrent / retry-driven._
+  re-emits on every duplicate-block poke during a reorg). N/A: rose-node
+  ignores `HeardElders` and requests missing ranges directly.
 - **Processing-claim TTL** (expire leaked in-flight block/tx claims that wedged
   livenet 2026-06-06 / -06-11). N/A: `TipFollower.handleGossip` is synchronous
   (parse→validate→persist in one call); dedup is the store's `acceptBlock` /

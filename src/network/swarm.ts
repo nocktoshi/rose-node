@@ -19,7 +19,7 @@ import {loadOrCreateIdentity} from './identity.js';
 import {
   DEFAULT_QUIC_LISTEN,
   PROTOCOL,
-  REALNET_BACKBONE_NODES,
+  MAINNET_BACKBONE_NODES,
   SWARM_IDLE_TIMEOUT_MS,
 } from './protocol.js';
 
@@ -30,7 +30,7 @@ export interface SwarmOptions {
   identityPath?: string;
   /** QUIC listen multiaddrs (default: ephemeral UDP port). */
   listen?: string[];
-  /** Bootstrap multiaddrs, possibly `/dnsaddr/...` (default: realnet backbone). */
+  /** Bootstrap multiaddrs, possibly `/dnsaddr/...` (default: mainnet backbone). */
   bootstrap?: readonly string[];
 }
 
@@ -44,7 +44,7 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       : undefined);
 
   const bootstrapList = await resolveBootstrap(
-    opts.bootstrap ?? REALNET_BACKBONE_NODES,
+    opts.bootstrap ?? MAINNET_BACKBONE_NODES,
   );
 
   const node = await createLibp2p({

@@ -12,6 +12,7 @@ DASHBOARD_PORT="${ROSE_NODE_DASHBOARD_PORT:-8787}"
 GRPC_PORT="${ROSE_NODE_GRPC_PORT:-50051}"
 BIND="${ROSE_NODE_BIND:-127.0.0.1}"
 DATA="${ROSE_NODE_DATA:-/var/lib/rose-node}"
+WRAPPER_URL="${ROSE_NODE_WRAPPER_URL:-https://raw.githubusercontent.com/nocktoshi/rose-node/main/scripts/rose-node}"
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run this as root: curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh" >&2
@@ -53,7 +54,15 @@ docker run -d \
   -v "${DATA}:/data" \
   "$IMAGE" >/dev/null
 
-echo "Waiting for the node..."
+echo "Installing rose-node command..."
+if [ -f "$(dirname "$0")/scripts/rose-node" ]; then
+  cp "$(dirname "$0")/scripts/rose-node" /usr/local/bin/rose-node
+else
+  curl -fsSL "$WRAPPER_URL" -o /usr/local/bin/rose-node
+fi
+chmod 755 /usr/local/bin/rose-node
+
+echo "🌹 Starting rose-node..."
 i=0
 while [ "$i" -lt 60 ]; do
   if command -v curl >/dev/null 2>&1; then
@@ -73,8 +82,10 @@ if [ "$i" -eq 60 ]; then
   exit 1
 fi
 
-echo "rose-node is up."
+echo "🌹 🌹 🌹 rose-node started! 🌹 🌹 🌹 "
 echo "  dashboard: http://${BIND}:${DASHBOARD_PORT}"
 echo "  grpc:      ${BIND}:${GRPC_PORT}"
 echo "  data:      ${DATA}"
+echo "  rose-node status"
+echo "  rose-node start"
 echo "Re-run this script to update the container. The index is kept."

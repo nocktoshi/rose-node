@@ -1,51 +1,26 @@
 #!/usr/bin/env node
 /**
- * rose-node — connect to the Nockchain P2P network and index the tip.
+ * rose-node — connect to the Nockchain P2P network and index the chain.
  *
- * Default: bring up the QUIC swarm, dial the mainnet backbone, and index inbound
- * `%heard-block` gossip into the Reth-style store (static files + LMDB),
- * following the heaviest chain by accumulated work. Restarting resumes from the
- * persisted tip.
- *
- * `rose-node verify [--grpc <endpoint>]`: offline chain-consistency check over
- * the local index, plus an optional cross-check of recent block-ids against the
- * official node's public v2 gRPC `GetBlocks`.
+ * `rose-node start` brings up the swarm, serves the dashboard and gRPC, and
+ * syncs missing history in the background.
+ * `rose-node status` prints live sync progress from the running node.
+ * `rose-node verify` checks the local index.
  */
 
-import {RpcClient} from '@nockchain/rose-ts';
-import {writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {log} from '../log.js';
-import {verifyBlockBody} from '../consensus/index.js';
-import {
-  backfill,
-  createRoseNode,
-  crossCheckGrpc,
-  peerRangeFetcher,
-  syncTransactionNotes,
-  verifyChain,
-} from '../node/index.js';
-import {historySpan} from '../dashboard/state.js';
-import {
-  GrpcRuntime,
-  startGrpcServer,
-  startGrpcWebServer,
-  type GrpcServerHandle,
-  type GrpcWebServerHandle,
-} from '../grpc-server/index.js';
-import {sendAuthenticatedGossip} from '../network/index.js';
+import {planSync} from '../node/plan.js';
+import {formatProgress} from '../dashboard/progress.js';
+import {runStatus} from '../dashboard/status.js';
 import {BlockStore} from '../storage/index.js';
-import {startDashboard} from '../dashboard/server.js';
-import {DashboardState} from '../dashboard/state.js';
 
 const DATA_DIR = process.env.ROSE_NODE_DATA ?? join(process.cwd(), 'data');
 const STATUS_INTERVAL_MS = 15_000;
+const PID_PATH = join(DATA_DIR, 'rose-node.pid');
 const short = (id: string): string => `…${id.slice(-8)}`;
-const delay = (ms: number): Promise<void> =>
-  new Promise(resolve => setTimeout(resolve, ms));
 
-// Optional explicit bootstrap multiaddrs (comma-separated), bypassing dnsaddr
-// resolution — handy when DNS is flaky or for private networks.
 const bootstrapOverride = process.env.ROSE_NODE_BOOTSTRAP?.split(',')
   .map(s => s.trim())
   .filter(Boolean);
@@ -53,7 +28,6 @@ const maxMempoolEnv = Number(process.env.ROSE_NODE_MAX_MEMPOOL ?? '');
 const nodeConfig = {
   dataDir: DATA_DIR,
   ...(bootstrapOverride?.length ? {bootstrap: bootstrapOverride} : {}),
-  // Keep proofs so block-detail RPCs match the public node. ROSE_NODE_STORE_PROOFS=0 strips them.
   storeProofs: process.env.ROSE_NODE_STORE_PROOFS !== '0',
   ...(Number.isFinite(maxMempoolEnv) && maxMempoolEnv >= 0
     ? {maxMempoolTxs: maxMempoolEnv}
@@ -65,95 +39,46 @@ const argValue = (name: string): string | undefined => {
   return i >= 0 ? process.argv[i + 1] : undefined;
 };
 
+const command = (): string => {
+  const arg = process.argv[2];
+  if (!arg || arg.startsWith('-')) return '';
+  return arg;
+};
+
+const dashboardPort = (): number =>
+  Number(
+    argValue('--dashboard-port') ??
+      process.env.ROSE_NODE_DASHBOARD_PORT ??
+      '8787',
+  );
+
+const dashboardHost = (): string =>
+  process.env.ROSE_NODE_DASHBOARD_HOST ?? '127.0.0.1';
+
+const dashboardUrl = (host: string, port: number): string => {
+  const authority = host.includes(':') ? `[${host}]` : host;
+  return `http://${authority}:${port}`;
+};
+
 const peerCount = (node: {
   swarm: {getConnections(): {remotePeer: {toString(): string}}[]};
 }): number =>
   new Set(node.swarm.getConnections().map(c => c.remotePeer.toString())).size;
 
-const runBackfill = async (): Promise<void> => {
-  const toHeight = BigInt(argValue('--to') ?? '0');
-  const maxArg = Number(argValue('--max') ?? '0');
-  const maxBlocks = maxArg > 0 ? maxArg : undefined;
-
-  const node = await createRoseNode(nodeConfig);
-  const tip = node.store.getTip();
-  if (!tip) {
-    log.error(
-      'No tip in store — run `rose-node` first to follow the tip, then backfill.',
-    );
-    await node.stop();
-    return;
-  }
-  log.info(
-    `Backfilling from tip #${tip.height} down to #${toHeight}` +
-      (maxBlocks ? ` (max ${maxBlocks} blocks)` : ''),
-  );
-  const dash = new DashboardState();
-  const dashboardPort = Number(
-    argValue('--dashboard-port') ??
-      process.env.ROSE_NODE_DASHBOARD_PORT ??
-      '8787',
-  );
-  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
-  if (Number.isFinite(dashboardPort) && dashboardPort > 0) {
-    dashboard = await startDashboard(node.store, dash, {
-      port: dashboardPort,
-      peers: () => peerCount(node),
-    });
-    log.info(`dashboard http://127.0.0.1:${dashboard.port}`);
-  }
-
-  const dialed = await node.start();
-  log.info(`Dialed ${dialed.length} backbone addr(s); waiting for peers…`);
-  for (let i = 0; i < 20 && peerCount(node) < 3; i++) await delay(1000);
-  log.info(`${peerCount(node)} peer(s) connected; starting backfill…`);
-
-  let syncingNotes = false;
-  const syncNotes = async (): Promise<void> => {
-    if (syncingNotes) return;
-    syncingNotes = true;
-    try {
-      const synced = await syncTransactionNotes(node.swarm, node.store);
-      if (synced.fetched > 0 || synced.indexed > 0) {
-        log.info(
-          `notes: fetched ${synced.fetched} tx(s), indexed ${synced.indexed} block(s)`,
-        );
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      log.warn(`note sync failed: ${message}`);
-    } finally {
-      syncingNotes = false;
-    }
-  };
-  void syncNotes();
-  const noteSync = setInterval(() => void syncNotes(), 15_000);
-
-  let n = 0;
-  const result = await backfill(node.store, peerRangeFetcher(node.swarm), {
-    toHeight,
-    ...(maxBlocks ? {maxBlocks} : {}),
-    onBlock: page => {
-      n += 1;
-      dash.block(page.height, page.blockId, false);
-      if (n === 1 || n % 10 === 0) {
-        log.info(
-          `backfilled #${page.height} ${short(page.blockId)} (${n} total)`,
-        );
-      }
-    },
-  });
-  log.info(
-    `Backfill done: stored ${result.stored} (of ${result.requested} requested), ` +
-      `#${result.toHeight}..#${result.fromHeight}; stopped: ${result.stopped}`,
-  );
-  clearInterval(noteSync);
-  await syncNotes();
-  if (dashboard) await dashboard.stop();
-  await node.stop();
+const printHelp = (): void => {
+  console.log(`rose-node start          start the node and sync
+rose-node stop           stop a local node
+rose-node status         show sync progress
+rose-node status --watch keep the progress line updated
+rose-node status --tui   open the terminal dashboard
+rose-node verify         check the local index`);
 };
 
 const runVerify = async (): Promise<void> => {
+  const {RpcClient} = await import('@nockchain/rose-ts');
+  const {verifyBlockBody} = await import('../consensus/index.js');
+  const {crossCheckGrpc, verifyChain} = await import('../node/index.js');
+  const shortId = (id: string): string => `…${id.slice(-8)}`;
   const store = BlockStore.open(DATA_DIR);
   const result = verifyChain(store);
   log.info(
@@ -186,7 +111,7 @@ const runVerify = async (): Promise<void> => {
         if (pow.status === 'ok') powOk += 1;
         else if (pow.status !== 'no-proof') {
           powBad += 1;
-          log.error(`pow ${pow.status} for ${short(blockId)}`);
+          log.error(`pow ${pow.status} for ${shortId(blockId)}`);
         }
       }
     }
@@ -223,50 +148,66 @@ const runVerify = async (): Promise<void> => {
   await store.close();
 };
 
-const main = async (): Promise<void> => {
-  if (process.argv.includes('backfill')) {
-    await runBackfill();
-    return;
+const processAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  if (process.argv.includes('verify')) {
-    await runVerify();
-    return;
+};
+
+const runStop = async (): Promise<void> => {
+  if (!existsSync(PID_PATH)) {
+    console.error('rose-node is not running');
+    process.exit(1);
   }
+  const pid = Number(readFileSync(PID_PATH, 'utf8').trim());
+  if (!Number.isFinite(pid) || pid <= 0 || !processAlive(pid)) {
+    console.error('rose-node is not running');
+    process.exit(1);
+  }
+  process.kill(pid, 'SIGTERM');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (!processAlive(pid)) {
+      console.log('rose-node stopped');
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  console.error('rose-node did not stop within 30s');
+  process.exit(1);
+};
 
-  log.info('Starting rose-node (index-only)…');
+const runStart = async (): Promise<void> => {
+  const {createRoseNode, syncFromPeers} = await import('../node/index.js');
+  const {GrpcRuntime, startGrpcServer, startGrpcWebServer} =
+    await import('../grpc-server/index.js');
+  const {sendAuthenticatedGossip} = await import('../network/index.js');
+  const {startDashboard} = await import('../dashboard/server.js');
+  const {DashboardState} = await import('../dashboard/state.js');
+  type GrpcServerHandle = import('../grpc-server/index.js').GrpcServerHandle;
+  type GrpcWebServerHandle =
+    import('../grpc-server/index.js').GrpcWebServerHandle;
 
-  let txCount = 0;
-  let firstBlockCaptured = false;
-  const capturePath = process.env.ROSE_NODE_CAPTURE; // optional fixture dump
+  log.info('starting rose-node');
+
   const dash = new DashboardState();
-
   const rpc = new GrpcRuntime();
   const node = await createRoseNode(nodeConfig, {
     onBlock: (page, result, message, ctx) => {
       dash.block(page.height, page.blockId, result.newTip);
       if (ctx) rpc.noteBlock(ctx.peerId.toString());
       rpc.emit(message);
-      const flags = [
-        result.stored ? 'new' : 'dup',
-        result.newTip ? 'TIP' : '',
-        result.reorg ? 'REORG' : '',
-      ]
-        .filter(Boolean)
-        .join(',');
-      log.info(
+      log.debug(
         `block #${page.height} ${short(page.blockId)} ` +
           `parent=${short(page.parent)} work=${page.accumulatedWork} ` +
-          `txs=${page.txIds.length} coinbase=${page.coinbaseRecipients} [${flags}]`,
+          `txs=${page.txIds.length}`,
       );
-      if (capturePath && !firstBlockCaptured) {
-        writeFileSync(capturePath, message);
-        firstBlockCaptured = true;
-        log.info(`captured first block → ${capturePath}`);
-      }
     },
     onTx: (_tx, isNew, _ctx, message) => {
       dash.tx(isNew);
-      if (isNew) txCount += 1;
       if (message) rpc.emit(message);
     },
     onRejected: (page, validation) => {
@@ -281,25 +222,10 @@ const main = async (): Promise<void> => {
     },
   });
 
-  log.info(`Local peer id: ${node.swarm.peerId.toString()}`);
-  const resumed = node.store.getTip();
-  if (resumed) {
-    log.info(
-      `Resumed from persisted tip #${resumed.height} ${short(resumed.blockId)}`,
-    );
-  }
-
-  node.swarm.addEventListener('peer:identify', evt => {
-    const reqRes = evt.detail.protocols.filter(p => p.includes('nockchain'));
-    if (reqRes.length > 0) {
-      log.debug(
-        `identify ${short(evt.detail.peerId.toString())}: ${reqRes.join(', ')}`,
-      );
-    }
-  });
+  writeFileSync(PID_PATH, `${process.pid}\n`);
 
   const dialed = await node.start();
-  log.info(`Dialed ${dialed.length} backbone addr(s): ${dialed.join(', ')}`);
+  log.debug(`dialed ${dialed.length} backbone addr(s)`);
 
   rpc.listPeers = () =>
     [...node.swarm.getConnections()].map(connection => ({
@@ -328,23 +254,17 @@ const main = async (): Promise<void> => {
     return sent;
   };
 
-  // Optionally serve the public v2 gRPC block API from the index.
-  const dashboardPort = Number(
-    argValue('--dashboard-port') ??
-      process.env.ROSE_NODE_DASHBOARD_PORT ??
-      '8787',
-  );
+  const port = dashboardPort();
+  const host = dashboardHost();
   let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
-  if (Number.isFinite(dashboardPort) && dashboardPort > 0) {
+  if (Number.isFinite(port) && port > 0) {
     dashboard = await startDashboard(node.store, dash, {
-      port: dashboardPort,
-      host: process.env.ROSE_NODE_DASHBOARD_HOST ?? '127.0.0.1',
+      port,
+      host,
       peers: () => peerCount(node),
       runtime: rpc,
     });
-    log.info(
-      `dashboard http://${process.env.ROSE_NODE_DASHBOARD_HOST ?? '127.0.0.1'}:${dashboard.port}`,
-    );
+    log.info(`dashboard ${dashboardUrl(host, dashboard.port)}`);
   }
 
   const grpcPort = Number(
@@ -356,7 +276,7 @@ const main = async (): Promise<void> => {
       port: grpcPort,
       runtime: rpc,
     });
-    log.info(`gRPC public API serving on :${grpcServer.port}`);
+    log.info(`grpc :${grpcServer.port}`);
   }
 
   const privatePort = Number(
@@ -372,12 +292,9 @@ const main = async (): Promise<void> => {
       runtime: rpc,
       surface: 'private',
     });
-    log.info(
-      `gRPC private NockApp and monitoring on 127.0.0.1:${privateGrpc.port}`,
-    );
+    log.info(`private grpc 127.0.0.1:${privateGrpc.port}`);
   }
 
-  // Optionally serve grpc-web (browser clients) from the same index.
   const grpcWebPort = Number(
     argValue('--grpc-web-port') ?? process.env.ROSE_NODE_GRPC_WEB_PORT ?? '',
   );
@@ -387,102 +304,68 @@ const main = async (): Promise<void> => {
       port: grpcWebPort,
       runtime: rpc,
     });
-    log.info(
-      `grpc-web NockchainBlockService serving on :${grpcWebServer.port}`,
-    );
+    log.info(`grpc-web :${grpcWebServer.port}`);
   }
 
+  const abort = new AbortController();
   let stopping = false;
-  let syncingNotes = false;
-  const syncNotes = async (): Promise<void> => {
-    if (syncingNotes || stopping) return;
-    syncingNotes = true;
-    try {
-      const result = await syncTransactionNotes(node.swarm, node.store);
-      if (result.fetched > 0 || result.indexed > 0) {
-        log.info(
-          `notes: fetched ${result.fetched} tx(s), indexed ${result.indexed} block(s)`,
-        );
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      log.warn(`note sync failed: ${message}`);
-    } finally {
-      syncingNotes = false;
-    }
-  };
-  void syncNotes();
-  const noteSync = setInterval(() => void syncNotes(), 30_000);
-  noteSync.unref();
+  const samples: {at: number; complete: number}[] = [];
 
-  // A fresh index has no genesis block. Fill every ancestor down to height 0,
-  // and resume that fill after a restart until the stored chain reaches 0.
-  let fillingHistory = false;
-  const fillHistory = async (): Promise<void> => {
-    if (fillingHistory || stopping) return;
-    fillingHistory = true;
-    try {
-      for (let i = 0; i < 60 && !stopping; i++) {
-        if (node.store.getTip() && peerCount(node) > 0) break;
-        await delay(1000);
-      }
-      if (stopping || !node.store.getTip() || peerCount(node) === 0) {
-        log.warn('history sync waiting for a tip and a peer');
-        return;
-      }
-      const floor = historySpan(node.store).floorHeight;
-      if (floor === 0n) return;
-      log.info(
-        floor == null
-          ? 'syncing history from block 0'
-          : `resuming history sync below block #${floor}`,
-      );
-      const filled = await backfill(node.store, peerRangeFetcher(node.swarm), {
-        toHeight: 0n,
-        onBlock: page => {
-          dash.block(page.height, page.blockId, false);
-        },
-      });
-      log.info(
-        `history sync: stored ${filled.stored} block(s), stopped: ${filled.stopped}`,
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      log.warn(`history sync failed: ${message}`);
-    } finally {
-      fillingHistory = false;
-    }
+  const refreshProgress = (): void => {
+    const plan = planSync(node.store);
+    dash.plan = plan;
+    const now = Date.now();
+    samples.push({at: now, complete: plan.complete});
+    while (samples.length > 0 && now - samples[0]!.at > 60_000) samples.shift();
+    const first = samples[0];
+    const elapsedMin = first ? (now - first.at) / 60_000 : 0;
+    const gained = first ? plan.complete - first.complete : 0;
+    dash.throughput = elapsedMin > 0 ? gained / elapsedMin : 0;
+    dash.etaSeconds =
+      dash.throughput > 0 ? plan.missing / (dash.throughput / 60) : null;
+    dash.synced = plan.tipHeight !== null && plan.missing === 0;
   };
-  void fillHistory();
-  const historySync = setInterval(() => void fillHistory(), 30_000);
-  historySync.unref();
 
-  const status = setInterval(() => {
-    const conns = node.swarm.getConnections();
-    const peers = new Set(conns.map(c => c.remotePeer.toString())).size;
-    const tip = node.store.getTip();
-    const tipStr = tip
-      ? `tip #${tip.height} ${short(tip.blockId)}`
-      : 'tip none';
+  const progress = setInterval(() => {
+    refreshProgress();
+    const plan = planSync(node.store);
     log.info(
-      `status: ${peers} peer(s), ${tipStr}, ${node.store.txCount()} txs indexed ` +
-        `(+${txCount} new this run)`,
+      formatProgress({
+        tipHeight: plan.tipHeight,
+        percent: plan.percent,
+        throughput: dash.throughput,
+        etaSeconds: dash.etaSeconds,
+        synced: dash.synced,
+      }),
     );
   }, STATUS_INTERVAL_MS);
-  status.unref();
+  progress.unref();
+
+  const syncing = syncFromPeers(node.swarm, node.store, {
+    signal: abort.signal,
+    onBlock: page => {
+      dash.block(page.height, page.blockId, false);
+    },
+    onPlan: () => {
+      refreshProgress();
+    },
+    concurrency: 8,
+  });
 
   const shutdown = async (signal: string): Promise<void> => {
     if (stopping) return;
     stopping = true;
-    log.info(`Received ${signal}, shutting down…`);
-    clearInterval(status);
-    clearInterval(noteSync);
-    clearInterval(historySync);
+    log.debug(`received ${signal}, shutting down`);
+    abort.abort();
+    clearInterval(progress);
+    await node.stop();
+    await syncing;
     if (privateGrpc) await privateGrpc.stop();
     if (grpcServer) await grpcServer.stop();
     if (grpcWebServer) await grpcWebServer.stop();
     if (dashboard) await dashboard.stop();
-    await node.stop();
+    await node.closeStore();
+    if (existsSync(PID_PATH)) unlinkSync(PID_PATH);
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -490,16 +373,49 @@ const main = async (): Promise<void> => {
 
   const runSecs = Number(process.env.ROSE_NODE_RUN_SECS ?? 0);
   if (runSecs > 0) {
-    log.info(`Bounded run: will stop after ${runSecs}s.`);
     setTimeout(() => void shutdown('timeout'), runSecs * 1000).unref();
   }
 
-  const floor = historySpan(node.store).floorHeight;
+  refreshProgress();
   log.info(
-    floor == null || floor === 0n
-      ? 'rose-node running. Syncing from block 0 and following the tip…'
-      : `rose-node running. Resuming history sync from block #${floor} and following the tip…`,
+    formatProgress({
+      tipHeight: planSync(node.store).tipHeight,
+      percent: planSync(node.store).percent,
+      throughput: dash.throughput,
+      etaSeconds: dash.etaSeconds,
+      synced: dash.synced,
+    }),
   );
+};
+
+const main = async (): Promise<void> => {
+  const cmd = command();
+  if (cmd === '' || cmd === 'help' || process.argv.includes('--help')) {
+    printHelp();
+    return;
+  }
+  if (cmd === 'verify') {
+    await runVerify();
+    return;
+  }
+  if (cmd === 'stop') {
+    await runStop();
+    return;
+  }
+  if (cmd === 'status') {
+    const code = await runStatus({
+      port: dashboardPort(),
+      watch: process.argv.includes('--watch'),
+      tui: process.argv.includes('--tui'),
+    });
+    process.exit(code);
+  }
+  if (cmd === 'start') {
+    await runStart();
+    return;
+  }
+  printHelp();
+  process.exit(1);
 };
 
 main().catch((err: unknown) => {

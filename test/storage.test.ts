@@ -129,6 +129,20 @@ describe('BlockStore', () => {
     return bounded.close();
   });
 
+  it('does not evict transactions already included in a stored block', async () => {
+    const bounded = BlockStore.open(
+      mkdtempSync(join(tmpdir(), 'rose-node-confirmed-')),
+      {maxMempoolTxs: 2},
+    );
+    bounded.putTxs([{txId: 'confirmed', body: body('raw-confirmed')}]);
+    bounded.putTx('mem-0', body('raw-0'));
+    bounded.putTx('mem-1', body('raw-1'));
+    bounded.putTx('mem-2', body('raw-2'));
+    expect(bounded.hasTx('confirmed')).toBe(true);
+    expect(bounded.hasTx('mem-2')).toBe(true);
+    await bounded.close();
+  });
+
   it('persists the tip across reopen', async () => {
     store.acceptBlock(
       mkPage({blockId: 'b0', height: 0n, accumulatedWork: 10n}),

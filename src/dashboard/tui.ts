@@ -1,0 +1,130 @@
+/** Full-screen operator dashboard, drawn with ANSI escapes. */
+
+import {formatEta, formatTip, type ProgressView} from './progress.js';
+
+export interface TuiMetrics {
+  readonly tipHeight: string | null;
+  readonly backfillRatio: number;
+  readonly indexed: number;
+  readonly missing?: number;
+  readonly gaps?: number;
+  readonly peers: number;
+  readonly mempool: number;
+  readonly gossip: {
+    blocks: number;
+    txs: number;
+    rejected: number;
+    errors: number;
+  };
+  readonly events: readonly {at: number; text: string}[];
+  readonly memory: {rss: number; heapUsed: number};
+  readonly cpuPercent: number;
+  readonly throughput?: number;
+  readonly etaSeconds?: number | null;
+  readonly synced?: boolean;
+}
+
+const ESC = '\u001b[';
+
+const bar = (percent: number, width: number): string => {
+  const filled = Math.max(
+    0,
+    Math.min(width, Math.round((percent / 100) * width)),
+  );
+  return `[${'#'.repeat(filled)}${'-'.repeat(width - filled)}]`;
+};
+
+const mb = (n: number): string => `${(n / 1_048_576).toFixed(1)} MB`;
+
+const clip = (text: string, width: number): string =>
+  text.length <= width
+    ? text.padEnd(width)
+    : text.slice(0, Math.max(0, width - 1)) + '…';
+
+export const renderTui = (
+  metrics: TuiMetrics,
+  size: {columns: number; rows: number},
+  now = new Date(),
+): string => {
+  const width = Math.max(40, size.columns);
+  const synced = metrics.synced === true || metrics.backfillRatio >= 100;
+  const view: ProgressView = {
+    tipHeight: metrics.tipHeight,
+    percent: metrics.backfillRatio,
+    throughput: metrics.throughput ?? 0,
+    etaSeconds: metrics.etaSeconds ?? null,
+    synced,
+  };
+  const lines: string[] = [];
+  const state =
+    metrics.tipHeight === null ? 'waiting' : synced ? 'synced' : 'syncing';
+  lines.push(clip(`rose-node  ${state}  ${now.toLocaleTimeString()}`, width));
+  lines.push(clip(''.padEnd(width, '-'), width));
+  const tip =
+    metrics.tipHeight === null ? 'none' : formatTip(metrics.tipHeight);
+  lines.push(clip(`tip        ${tip}`, width));
+  lines.push(
+    clip(
+      `sync       ${Math.floor(metrics.backfillRatio)}%  ${bar(metrics.backfillRatio, Math.min(28, width - 16))}`,
+      width,
+    ),
+  );
+  const rate =
+    (metrics.throughput ?? 0) > 0
+      ? `${Math.round(metrics.throughput ?? 0)} blk/min`
+      : '0 blk/min';
+  lines.push(
+    clip(`rate       ${rate}   eta ${formatEta(view.etaSeconds)}`, width),
+  );
+  lines.push(
+    clip(
+      `heights    ${metrics.indexed} complete   ${metrics.missing ?? 0} remaining   ${metrics.gaps ?? 0} gaps`,
+      width,
+    ),
+  );
+  lines.push(clip(''.padEnd(width, '-'), width));
+  lines.push(
+    clip(
+      `peers ${metrics.peers}   mempool ${metrics.mempool}   cpu ${metrics.cpuPercent.toFixed(1)}%`,
+      width,
+    ),
+  );
+  lines.push(
+    clip(
+      `gossip ${metrics.gossip.blocks} blocks  ${metrics.gossip.txs} txs  ${metrics.gossip.rejected} rejected  ${metrics.gossip.errors} errors`,
+      width,
+    ),
+  );
+  lines.push(
+    clip(
+      `memory rss ${mb(metrics.memory.rss)}   heap ${mb(metrics.memory.heapUsed)}`,
+      width,
+    ),
+  );
+  lines.push(clip(''.padEnd(width, '-'), width));
+  lines.push(clip('recent', width));
+  const eventBudget = Math.max(3, size.rows - lines.length - 2);
+  const events =
+    metrics.events.length > 0
+      ? metrics.events.slice(0, eventBudget)
+      : [{at: now.getTime(), text: 'waiting for gossip'}];
+  for (const event of events) {
+    const time = new Date(event.at).toLocaleTimeString();
+    lines.push(clip(`${time}  ${event.text}`, width));
+  }
+  while (lines.length < size.rows - 1) lines.push(''.padEnd(width));
+  lines.push(clip('q quit   refresh 1s', width));
+  return lines.slice(0, size.rows).join('\n');
+};
+
+export const enterTui = (): void => {
+  process.stdout.write(`${ESC}?1049h${ESC}?25l`);
+};
+
+export const leaveTui = (): void => {
+  process.stdout.write(`${ESC}?25h${ESC}?1049l`);
+};
+
+export const drawTui = (frame: string): void => {
+  process.stdout.write(`${ESC}H${ESC}2J${frame}`);
+};

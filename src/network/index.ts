@@ -13,7 +13,7 @@ export {
   DEFAULT_QUIC_LISTEN,
   FRAME_MAX_BYTES,
   PROTOCOL,
-  REALNET_BACKBONE_NODES,
+  MAINNET_BACKBONE_NODES,
   REQ_RES_PROTOCOLS,
 } from './protocol.js';
 export {createSwarm, dialAddrs} from './swarm.js';

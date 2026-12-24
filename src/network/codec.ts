@@ -159,6 +159,10 @@ const asString = (v: unknown): string => {
 const asStringOrNull = (v: unknown): string | null =>
   v === null || v === undefined ? null : asString(v);
 
+/** CBOR `null` and omitted keys both mean an absent optional field. */
+const isPresent = (value: unknown): boolean =>
+  value !== null && value !== undefined;
+
 /** Externally-tagged enum: a single-key map `{Variant: body}`. */
 const splitVariant = (bytes: Uint8Array): [string, CborMap] => {
   const obj = cborDecode(bytes) as CborMap;
@@ -214,16 +218,16 @@ const decodeEnvelope = (v: unknown): ResponseEnvelope => {
     txId: asStringOrNull(m.tx_id),
     message: asBytes(m.message),
   };
-  if (m.tx_envelopes != null) {
+  if (isPresent(m.tx_envelopes)) {
     env.txEnvelopes = (m.tx_envelopes as CborMap[]).map(e => ({
       txId: asString(e.tx_id),
       message: asBytes(e.message),
     }));
   }
-  if (m.unincluded_tx_ids != null) {
+  if (isPresent(m.unincluded_tx_ids)) {
     env.unincludedTxIds = (m.unincluded_tx_ids as unknown[]).map(asString);
   }
-  if (m.range_blocks != null) {
+  if (isPresent(m.range_blocks)) {
     env.rangeBlocks = (m.range_blocks as CborMap[]).map(block => ({
       blockId: asString(block.block_id),
       blockMessage: asBytes(block.block_message),
@@ -247,9 +251,9 @@ const decodeResultItem = (v: unknown): BatchResultItem => {
     itemId: Number(asU64(m.item_id)),
     status: asString(m.status) as BatchResultItem['status'],
   };
-  if (m.error != null)
+  if (isPresent(m.error))
     item.error = asString(m.error) as BatchResultItem['error'];
-  if (m.envelope != null) item.envelope = decodeEnvelope(m.envelope);
+  if (isPresent(m.envelope)) item.envelope = decodeEnvelope(m.envelope);
   return item;
 };
 

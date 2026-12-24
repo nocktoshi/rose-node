@@ -450,6 +450,7 @@ export const indexPageTransactions = (store: BlockStore, page: Page): void => {
   }
   if (created.length === 0 && records.length === 0) return;
   store.applyNoteDelta(page.blockId, {spent, created}, records);
+  for (const txId of page.txIds) store.protectTx(txId);
 };
 
 /** Jam a heard-tx announcement around a raw-tx noun. */

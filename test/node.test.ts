@@ -68,7 +68,7 @@ describe.skipIf(!hasFixture)(
 
     it('strips proofs by default but keeps a valid, smaller body', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'rose-node-strip-'));
-      const store = BlockStore.open(dir); // storeProofs defaults to false
+      const store = BlockStore.open(dir, {storeProofs: false});
       const page = parseHeardBlock(message);
       store.acceptBlock(page, message);
 

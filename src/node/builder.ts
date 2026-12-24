@@ -12,7 +12,7 @@ import {IndexValidator, type Validator} from '../consensus/index.js';
 import {
   createSwarm,
   dialAddrs,
-  REALNET_BACKBONE_NODES,
+  MAINNET_BACKBONE_NODES,
   registerReqRes,
   resolveBootstrap,
   type Swarm,
@@ -23,7 +23,7 @@ import {TipFollower, type TipFollowerEvents} from './tip-follower.js';
 export interface NodeConfig {
   /** Directory for the block store + node identity. */
   readonly dataDir: string;
-  /** Bootstrap multiaddrs (default: realnet backbone). */
+  /** Bootstrap multiaddrs (default: mainnet backbone). */
   readonly bootstrap?: readonly string[];
   /** QUIC listen multiaddrs. */
   readonly listen?: string[];
@@ -41,8 +41,10 @@ export interface RoseNode {
   readonly follower: TipFollower;
   /** Resolve + dial the bootstrap peers. */
   start(): Promise<string[]>;
-  /** Stop networking and flush/close the store. */
+  /** Stop networking. */
   stop(): Promise<void>;
+  /** Flush and close the block store after ingest has stopped. */
+  closeStore(): Promise<void>;
 }
 
 export const createRoseNode = async (
@@ -70,7 +72,7 @@ export const createRoseNode = async (
     onGossip: (message, ctx) => follower.handleGossip(message, ctx),
   });
 
-  const bootstrap = config.bootstrap ?? REALNET_BACKBONE_NODES;
+  const bootstrap = config.bootstrap ?? MAINNET_BACKBONE_NODES;
 
   return {
     swarm,
@@ -83,6 +85,8 @@ export const createRoseNode = async (
     },
     stop: async (): Promise<void> => {
       await swarm.stop();
+    },
+    closeStore: async (): Promise<void> => {
       await store.close();
     },
   };
