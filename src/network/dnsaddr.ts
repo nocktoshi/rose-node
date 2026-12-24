@@ -9,6 +9,7 @@
  */
 
 import {promises as dns} from 'node:dns';
+import {log} from '../log.js';
 
 const DNSADDR_PREFIX = '/dnsaddr/';
 
@@ -29,7 +30,8 @@ export const resolveDnsaddr = async (
   let records: string[][];
   try {
     records = await dns.resolveTxt(`_dnsaddr.${host}`);
-  } catch {
+  } catch (err) {
+    log.debug(`dnsaddr lookup failed ${host}: ${String(err)}`);
     return [];
   }
 
@@ -60,7 +62,13 @@ export const resolveBootstrap = async (
     for (const addr of addrs) {
       for (const resolved of await resolveDnsaddr(addr)) out.add(resolved);
     }
-    if (out.size > 0) return [...out];
+    if (out.size > 0) {
+      log.debug(
+        `bootstrap resolved ${out.size} addr(s) on attempt ${attempt + 1}`,
+      );
+      return [...out];
+    }
+    log.debug(`bootstrap resolve attempt ${attempt + 1} returned no addrs`);
     if (attempt < attempts - 1) await delay(500 * (attempt + 1));
   }
   return [];

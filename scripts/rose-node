@@ -36,11 +36,17 @@ need_docker() {
 
 start_container() {
   mkdir -p "$DATA"
+  debug_args=""
+  if [ "${ROSE_NODE_DEBUG:-}" = "1" ]; then
+    debug_args="-e ROSE_NODE_DEBUG=1"
+  fi
+  # shellcheck disable=SC2086
   docker run -d \
     --name "$NAME" \
     --restart unless-stopped \
     -p "${BIND}:${DASHBOARD_PORT}:8787" \
     -p "${BIND}:${GRPC_PORT}:50051" \
+    $debug_args \
     -v "${DATA}:/data" \
     "$IMAGE" >/dev/null
 }

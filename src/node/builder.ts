@@ -18,6 +18,7 @@ import {
   type Swarm,
 } from '../network/index.js';
 import {BlockStore} from '../storage/index.js';
+import {log} from '../log.js';
 import {TipFollower, type TipFollowerEvents} from './tip-follower.js';
 
 export interface NodeConfig {
@@ -59,6 +60,11 @@ export const createRoseNode = async (
       ? {maxMempoolTxs: config.maxMempoolTxs}
       : {}),
   });
+  const tip = store.getTip();
+  log.debug(
+    `store ${config.dataDir} tip=${tip ? `#${tip.height}` : 'none'} ` +
+      `proofs=${config.storeProofs !== false}`,
+  );
   const validator = config.validator ?? new IndexValidator();
   const follower = new TipFollower(store, validator, events);
 
@@ -80,7 +86,9 @@ export const createRoseNode = async (
     follower,
     start: async (): Promise<string[]> => {
       const addrs = await resolveBootstrap(bootstrap);
+      log.debug(`bootstrap ${addrs.length} resolved addr(s)`);
       const dialed = await dialAddrs(swarm, addrs);
+      log.debug(`dialed ${dialed.length}/${addrs.length} bootstrap addr(s)`);
       return dialed.map(a => a.toString());
     },
     stop: async (): Promise<void> => {

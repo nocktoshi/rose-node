@@ -19,6 +19,7 @@ import {
 import type {ResponseEnvelope} from '../network/messages.js';
 import {parseHeardBlock, type Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
+import {log, shortId} from '../log.js';
 import {planSync, type SyncPlan} from './plan.js';
 
 export {planSync} from './plan.js';
@@ -203,18 +204,34 @@ export const peerRangeFetcher = (
     let lastError: unknown;
     for (let i = 0; i < peers.length; i++) {
       const peer = peers[(cursor + i) % peers.length]!;
+      const peerTag = shortId(peer.toString());
+      const t0 = Date.now();
       try {
         const blocks = await fetchFromPeer(node, peer, start, len);
         cursor = (cursor + 1) % peers.length;
+        log.debug(
+          `fetched #${start}+${len} from ${peerTag} ` +
+            `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
+        );
         return blocks;
       } catch (err) {
         lastError = err;
+        log.debug(
+          `range #${start}+${len} from ${peerTag} failed: ${String(err)}`,
+        );
         try {
           const blocks = await fetchByHeight(node, peer, start, len);
           cursor = (cursor + 1) % peers.length;
+          log.debug(
+            `fetched #${start}+${len} by height from ${peerTag} ` +
+              `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
+          );
           return blocks;
         } catch (fallback) {
           lastError = fallback;
+          log.debug(
+            `by-height #${start}+${len} from ${peerTag} failed: ${String(fallback)}`,
+          );
         }
       }
     }
@@ -391,8 +408,17 @@ const runPipeline = async (
         lowestReady.blocks,
         options.onBlock,
       );
-      if (result.error) return {stored, stopped: result.error};
+      if (result.error) {
+        log.debug(
+          `sync commit #${lowestReady.chunk.start} failed: ${result.error}`,
+        );
+        return {stored, stopped: result.error};
+      }
       stored += result.stored;
+      log.debug(
+        `sync committed #${lowestReady.chunk.start}+${lowestReady.chunk.len} ` +
+          `(${result.stored} new, ${stored} this pass)`,
+      );
       continue;
     }
 
@@ -424,9 +450,14 @@ export const syncOnce = async (
 ): Promise<SyncResult> => {
   const plan = planSync(store);
   options.onPlan?.(plan);
+  log.debug(
+    `sync plan tip=${plan.tipHeight ?? 'none'} missing=${plan.missing} ` +
+      `gaps=${plan.gaps} first=${plan.firstMissing ?? 'none'}`,
+  );
   if (plan.tipHeight === null) return {stored: 0, stopped: 'no tip'};
   if (plan.ranges.length === 0) return {stored: 0, stopped: 'caught up'};
   const result = await runPipeline(store, fetchRange, options, plan);
+  log.debug(`sync pass stored=${result.stored} stopped=${result.stopped}`);
   const tip = store.getTip();
   if (tip && planSync(store).firstMissing === null) {
     indexChainState(store, tip.height);
@@ -468,7 +499,12 @@ export const syncFromPeers = async (
   await sync(
     store,
     async (start, len) => {
+      let waited = false;
       while (!aborted(options.signal) && connectedPeers(node).length === 0) {
+        if (!waited) {
+          log.debug('sync waiting for a connected peer');
+          waited = true;
+        }
         await wait(500, options.signal);
       }
       if (aborted(options.signal)) return [];

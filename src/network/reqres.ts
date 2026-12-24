@@ -27,6 +27,7 @@ import type {NockchainRequest, NockchainResponse} from './messages.js';
 import {FRAME_MAX_BYTES, REQ_RES_PROTOCOLS} from './protocol.js';
 import {reqResStats} from './stats.js';
 import type {Swarm} from './swarm.js';
+import {log, shortId} from '../log.js';
 
 export interface PeerContext {
   readonly peerId: PeerId;
@@ -91,6 +92,7 @@ const routeRequest = async (
     case 'Request':
     case 'BatchRequest':
       reqResStats.received += 1;
+      log.debug(`inbound ${req.kind} from ${shortId(ctx.peerId.toString())}`);
       if (handlers.onRequest) return handlers.onRequest(req, ctx);
       return {kind: 'Ack', acked: false};
   }
@@ -110,6 +112,9 @@ const handleInbound = async (
     const response = await routeRequest(decodeRequest(reqBytes), ctx, handlers);
     await writeFrame(stream, encodeResponse(response));
   } catch (err) {
+    log.debug(
+      `inbound req-res failed from ${shortId(connection.remotePeer.toString())}: ${String(err)}`,
+    );
     stream.abort(err instanceof Error ? err : new Error(String(err)));
   }
 };
@@ -161,6 +166,9 @@ export const sendRequest = async (
           const bytes = await readToEnd(stream, FRAME_MAX_BYTES);
           if (bytes.byteLength === 0) throw new Error('empty response');
           const decoded = decodeResponse(bytes);
+          log.debug(
+            `req-res ${request.kind} ${decoded.kind} (${bytes.byteLength}B)`,
+          );
           finish(() => resolve(decoded));
         } catch (err) {
           finish(() =>

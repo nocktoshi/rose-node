@@ -14,6 +14,7 @@ import {kadDHT} from '@libp2p/kad-dht';
 import {ping} from '@libp2p/ping';
 import {multiaddr, type Multiaddr} from '@multiformats/multiaddr';
 import {createLibp2p} from 'libp2p';
+import {log, shortId} from '../log.js';
 import {resolveBootstrap} from './dnsaddr.js';
 import {loadOrCreateIdentity} from './identity.js';
 import {
@@ -72,6 +73,18 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
     },
   });
 
+  log.debug(
+    `swarm peer ${shortId(node.peerId.toString())} listen ${(
+      opts.listen ?? [DEFAULT_QUIC_LISTEN]
+    ).join(', ')}`,
+  );
+  node.addEventListener('peer:connect', event => {
+    log.debug(`peer connect ${shortId(event.detail.toString())}`);
+  });
+  node.addEventListener('peer:disconnect', event => {
+    log.debug(`peer disconnect ${shortId(event.detail.toString())}`);
+  });
+
   return node;
 };
 
@@ -87,8 +100,10 @@ export const dialAddrs = async (
         const ma = multiaddr(addr);
         await node.dial(ma);
         dialed.push(ma);
-      } catch {
+        log.debug(`dialed ${addr}`);
+      } catch (err) {
         // Best-effort: peer discovery / other addrs may still connect us.
+        log.debug(`dial failed ${addr}: ${String(err)}`);
       }
     }),
   );

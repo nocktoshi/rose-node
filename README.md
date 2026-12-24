@@ -103,7 +103,11 @@ Environment:
   keeping the block-id intact — index-only, but no self-validation / re-serving.
 - `ROSE_NODE_MAX_MEMPOOL` — cap on indexed transactions (FIFO eviction;
   default 50,000, `0` = unbounded).
-- `ROSE_NODE_DEBUG=1` — verbose logging.
+- `ROSE_NODE_DEBUG=1` — verbose debug logs (peers, gossip, sync fetches, PoW).
+  Off by default. Locally: `ROSE_NODE_DEBUG=1 node dist/bin/rose-node.js start`.
+  Docker install: recreate the container with
+  `ROSE_NODE_DEBUG=1 sudo rose-node start`, then `sudo docker logs -f rose-node`.
+  An already-created container keeps the env from its first `docker run`.
 - `ROSE_NODE_DASHBOARD_PORT` — status page (default `8787`, `0` disables).
   Open `http://127.0.0.1:8787` for tip height, backfill progress, gossip, memory, and CPU.
 - `ROSE_NODE_DASHBOARD_HOST` — dashboard listen address (default `127.0.0.1`).

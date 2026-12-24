@@ -22,6 +22,10 @@ import {
 } from '../primitives/index.js';
 import {indexPageTransactions} from '../consensus/tx/decode.js';
 import type {AcceptResult, BlockStore} from '../storage/index.js';
+import {log, shortId} from '../log.js';
+
+const peerTag = (ctx: PeerContext): string =>
+  ctx.peerId ? shortId(ctx.peerId.toString()) : '?';
 
 export interface TipFollowerEvents {
   /** A valid block was ingested (whether or not it changed the tip). */
@@ -70,10 +74,20 @@ export class TipFollower {
         return;
       }
       const isNew = this.store.putTx(tx.txId, message);
+      log.debug(
+        `heard-tx ${shortId(tx.txId)} ${isNew ? 'new' : 'seen'} ` +
+          `from ${peerTag(ctx)} (${message.byteLength}B)`,
+      );
       this.events.onTx?.(tx, isNew, ctx, message);
       return;
     }
-    if (kind !== 'heard-block') return; // heard-elders / unknown: ignored in Phase 1
+    if (kind !== 'heard-block') {
+      log.debug(
+        `gossip ${kind ?? 'unknown'} ignored from ${peerTag(ctx)} ` +
+          `(${message.byteLength}B)`,
+      );
+      return; // heard-elders / unknown: ignored in Phase 1
+    }
 
     let page: Page;
     try {
@@ -82,6 +96,12 @@ export class TipFollower {
       this.events.onError?.(err, ctx);
       return;
     }
+
+    log.debug(
+      `parsed heard-block: #${page.height} ${shortId(page.blockId, 12)} ` +
+        `parent=${shortId(page.parent)} txs=${page.txIds.length} ` +
+        `pow=${page.hasPow} from ${peerTag(ctx)}`,
+    );
 
     const parent = this.store.getHeader(page.parent);
     const validation = this.validator.validate(page, parent, this.store);
@@ -92,6 +112,10 @@ export class TipFollower {
 
     const result = this.store.acceptBlock(page, message);
     indexPageTransactions(this.store, page);
+    log.debug(
+      `stored heard-block #${page.height} ${shortId(page.blockId)} ` +
+        `stored=${result.stored} newTip=${result.newTip} reorg=${result.reorg}`,
+    );
     this.events.onBlock?.(page, result, message, ctx);
   }
 }

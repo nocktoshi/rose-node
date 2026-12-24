@@ -9,6 +9,7 @@
  */
 
 import {createRequire} from 'node:module';
+import {log} from '../log.js';
 
 interface EquixModule {
   solve(challenge: Uint8Array): Uint8Array | undefined;
@@ -44,9 +45,13 @@ export const solvePow = (
   const start = BigInt(Math.floor(Math.random() * 0x1_0000_0000));
   const mask = (1n << 64n) - 1n;
   let nonce = start;
+  const t0 = Date.now();
   for (let i = 0; i < maxAttempts; i++) {
     const solution = equix.solve(buildChallenge(nonce));
-    if (solution) return {pow: solution, nonce};
+    if (solution) {
+      log.debug(`equix solved in ${Date.now() - t0}ms after ${i + 1} nonce(s)`);
+      return {pow: solution, nonce};
+    }
     nonce = (nonce + 1n) & mask;
   }
   throw new Error(`no EquiX solution found in ${maxAttempts} nonces`);

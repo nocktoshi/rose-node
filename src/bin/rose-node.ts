@@ -10,7 +10,7 @@
 
 import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {log} from '../log.js';
+import {debugEnabled, log, shortId} from '../log.js';
 import {planSync} from '../node/plan.js';
 import {formatProgress} from '../dashboard/progress.js';
 import {runStatus} from '../dashboard/status.js';
@@ -19,7 +19,7 @@ import {BlockStore} from '../storage/index.js';
 const DATA_DIR = process.env.ROSE_NODE_DATA ?? join(process.cwd(), 'data');
 const STATUS_INTERVAL_MS = 15_000;
 const PID_PATH = join(DATA_DIR, 'rose-node.pid');
-const short = (id: string): string => `…${id.slice(-8)}`;
+const short = shortId;
 
 const bootstrapOverride = process.env.ROSE_NODE_BOOTSTRAP?.split(',')
   .map(s => s.trim())
@@ -192,6 +192,11 @@ const runStart = async (): Promise<void> => {
     import('../grpc-server/index.js').GrpcWebServerHandle;
 
   log.info('starting rose-node');
+  if (debugEnabled()) {
+    log.debug(
+      `debug logging on data=${DATA_DIR} proofs=${nodeConfig.storeProofs}`,
+    );
+  }
 
   const dash = new DashboardState();
   const rpc = new GrpcRuntime();
@@ -201,14 +206,16 @@ const runStart = async (): Promise<void> => {
       if (ctx) rpc.noteBlock(ctx.peerId.toString());
       rpc.emit(message);
       log.debug(
-        `block #${page.height} ${short(page.blockId)} ` +
+        `tip block #${page.height} ${short(page.blockId)} ` +
           `parent=${short(page.parent)} work=${page.accumulatedWork} ` +
-          `txs=${page.txIds.length}`,
+          `txs=${page.txIds.length} stored=${result.stored} ` +
+          `newTip=${result.newTip} reorg=${result.reorg}`,
       );
     },
-    onTx: (_tx, isNew, _ctx, message) => {
+    onTx: (tx, isNew, _ctx, message) => {
       dash.tx(isNew);
       if (message) rpc.emit(message);
+      log.debug(`mempool tx ${short(tx.txId)} ${isNew ? 'new' : 'seen'}`);
     },
     onRejected: (page, validation) => {
       dash.rejected(page.height, validation.reason);
@@ -247,8 +254,9 @@ const runStart = async (): Promise<void> => {
       try {
         await sendAuthenticatedGossip(node.swarm, peer, message);
         sent += 1;
-      } catch {
+      } catch (err) {
         rpc.noteFailure(peer.toString());
+        log.debug(`broadcast failed ${short(peer.toString())}: ${String(err)}`);
       }
     }
     return sent;
@@ -345,6 +353,9 @@ const runStart = async (): Promise<void> => {
     signal: abort.signal,
     onBlock: page => {
       dash.block(page.height, page.blockId, false);
+      log.debug(
+        `sync block #${page.height} ${short(page.blockId)} txs=${page.txIds.length}`,
+      );
     },
     onPlan: () => {
       refreshProgress();

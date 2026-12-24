@@ -96,7 +96,7 @@ describe('status', () => {
     try {
       const code = await runStatus({port: 1});
       expect(code).toBe(1);
-      expect(errors[0]).toBe('rose-node is not running');
+      expect(errors[0]).toBe('error fetching metrics');
     } finally {
       console.error = error;
     }

@@ -33,6 +33,7 @@ import {PROTOCOL} from './protocol.js';
 import {sendRequest} from './reqres.js';
 import {reqResStats} from './stats.js';
 import type {Swarm} from './swarm.js';
+import {log, shortId} from '../log.js';
 
 export interface BatchItem {
   readonly itemId: number;
@@ -137,6 +138,10 @@ export const sendBatchItems = async (
     buildBatchChallenge(n, node.peerId, peerId, items),
   );
   reqResStats.gen2Sent += 1;
+  const peer = shortId(peerId.toString());
+  log.debug(
+    `batch request → ${peer} items=${items.length} nonce=${nonce} timeout=${timeoutMs}ms`,
+  );
   try {
     const response = await sendRequest(
       node,
@@ -146,11 +151,13 @@ export const sendBatchItems = async (
       timeoutMs,
     );
     reqResStats.gen2Ok += 1;
+    log.debug(`batch result ← ${peer} ${response.kind}`);
     return response;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes('timed out')) reqResStats.gen2Timeouts += 1;
     else reqResStats.gen2Errors += 1;
+    log.debug(`batch failed ← ${peer}: ${message}`);
     throw err;
   }
 };
