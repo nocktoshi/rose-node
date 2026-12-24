@@ -133,6 +133,7 @@ export const sendBatchItems = async (
   peerId: PeerId,
   items: readonly BatchItem[],
   timeoutMs = 12_000,
+  signal?: AbortSignal,
 ): Promise<NockchainResponse> => {
   const {pow, nonce} = solvePow(n =>
     buildBatchChallenge(n, node.peerId, peerId, items),
@@ -149,6 +150,7 @@ export const sendBatchItems = async (
       {kind: 'BatchRequest', pow, nonce, items},
       [PROTOCOL.reqResGen2],
       timeoutMs,
+      signal,
     );
     reqResStats.gen2Ok += 1;
     log.debug(`batch result ← ${peer} ${response.kind}`);

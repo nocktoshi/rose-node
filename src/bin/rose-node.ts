@@ -360,7 +360,7 @@ const runStart = async (): Promise<void> => {
     onPlan: () => {
       refreshProgress();
     },
-    concurrency: 8,
+    concurrency: 4,
   });
 
   const shutdown = async (signal: string): Promise<void> => {
@@ -369,8 +369,8 @@ const runStart = async (): Promise<void> => {
     log.debug(`received ${signal}, shutting down`);
     abort.abort();
     clearInterval(progress);
-    await node.stop();
     await syncing;
+    await node.stop();
     if (privateGrpc) await privateGrpc.stop();
     if (grpcServer) await grpcServer.stop();
     if (grpcWebServer) await grpcWebServer.stop();

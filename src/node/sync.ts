@@ -27,10 +27,11 @@ export type {SyncPlan, SyncRange} from './plan.js';
 
 const MAX_RANGE = 32;
 const MIN_RANGE = 1;
-const RANGE_TIMEOUT_MS = 20_000;
+const RANGE_TIMEOUT_MS = 30_000;
 const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 2;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
+const PEER_BUSY_COOLDOWN_MS = 15_000;
 
 export interface FetchedTx {
   readonly txId: string;
@@ -145,6 +146,7 @@ const fetchFromPeer = async (
   peer: PeerId,
   start: bigint,
   len: number,
+  signal?: AbortSignal,
 ): Promise<FetchedBlock[]> => {
   const message =
     len === 1
@@ -155,6 +157,7 @@ const fetchFromPeer = async (
     peer,
     [{itemId: 0, message}],
     RANGE_TIMEOUT_MS,
+    signal,
   );
   if (response.kind !== 'BatchResult') {
     throw new Error(`expected BatchResult, got ${response.kind}`);
@@ -168,6 +171,9 @@ const fetchFromPeer = async (
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
+  if (blocks.length !== len) {
+    throw new Error(`range #${start}+${len} short ${blocks.length}`);
+  }
   return blocks;
 };
 
@@ -176,6 +182,7 @@ const fetchByHeight = async (
   peer: PeerId,
   start: bigint,
   len: number,
+  signal?: AbortSignal,
 ): Promise<FetchedBlock[]> => {
   const items = [];
   for (let i = 0; i < len; i++) {
@@ -184,7 +191,13 @@ const fetchByHeight = async (
       message: blockWithTxsByHeightMessage(start + BigInt(i)),
     });
   }
-  const response = await sendBatchItems(node, peer, items, RANGE_TIMEOUT_MS);
+  const response = await sendBatchItems(
+    node,
+    peer,
+    items,
+    RANGE_TIMEOUT_MS,
+    signal,
+  );
   if (response.kind !== 'BatchResult') {
     throw new Error(`expected BatchResult, got ${response.kind}`);
   }
@@ -221,19 +234,37 @@ const timedOut = (err: unknown): boolean => {
   );
 };
 
+const abortedError = (err: unknown): boolean => {
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  return errorText(err).includes('operation was aborted');
+};
+
 /** Disconnects and truncated CBOR frames: retry another peer, skip by-height. */
 const transportFailed = (err: unknown): boolean => {
-  if (timedOut(err)) return true;
+  if (timedOut(err) || abortedError(err)) return true;
   const message = errorText(err);
   return (
     message.includes('CBOR decode') ||
     message.includes('not enough data') ||
     message.includes('empty response') ||
     message.includes('connection closed') ||
-    message.includes('stream closed') ||
-    message.includes('The operation was aborted')
+    message.includes('stream closed')
   );
 };
+
+/** Peer answered, but this request path will not recover on the same peer. */
+const peerRefused = (err: unknown): boolean => {
+  const message = errorText(err);
+  return (
+    message.includes(' Internal') ||
+    message.includes(' Backpressure') ||
+    message.includes(' NotFound') ||
+    message.includes('InvalidPow')
+  );
+};
+
+const skipByHeight = (err: unknown): boolean =>
+  transportFailed(err) || peerRefused(err);
 
 const peerKey = (peer: PeerId): string => peer.toString();
 
@@ -241,6 +272,7 @@ const peerKey = (peer: PeerId): string => peer.toString();
 export const peerRangeFetcher = (
   node: Swarm,
   peersFor: () => PeerId[] = () => connectedPeers(node),
+  signal?: AbortSignal,
 ): SyncFetcher => {
   let cursor = 0;
   const inflight = new Map<string, number>();
@@ -251,36 +283,57 @@ export const peerRangeFetcher = (
     map.set(key, Math.max(0, (map.get(key) ?? 0) + delta));
   };
 
+  const cooling = (key: string, now: number): boolean =>
+    (coolUntil.get(key) ?? 0) > now;
+
+  const coolPeer = (key: string, peerTag: string, reason: string): void => {
+    const hadSuccess = (successes.get(key) ?? 0) > 0;
+    const ms = hadSuccess ? PEER_BUSY_COOLDOWN_MS : PEER_TIMEOUT_COOLDOWN_MS;
+    coolUntil.set(key, Date.now() + ms);
+    log.debug(`peer ${peerTag} cooling down after ${reason}`);
+  };
+
   const orderedPeers = (peers: readonly PeerId[]): PeerId[] => {
     const now = Date.now();
     const start = peers.length === 0 ? 0 : cursor % peers.length;
     cursor = peers.length === 0 ? 0 : (cursor + 1) % peers.length;
     const rotated = peers.map((_, i) => peers[(start + i) % peers.length]!);
-    return rotated.sort((a, b) => {
+    const live = rotated.filter(peer => !cooling(peerKey(peer), now));
+    const pool = live.length > 0 ? live : rotated;
+    return pool.sort((a, b) => {
       const rank = (peer: PeerId): number => {
         const key = peerKey(peer);
-        const cooling = (coolUntil.get(key) ?? 0) > now ? 1 : 0;
         const load = inflight.get(key) ?? 0;
         const ok = successes.get(key) ?? 0;
         const overCap = load >= PEER_INFLIGHT_CAP ? 1 : 0;
-        return cooling * 1_000_000 + overCap * 10_000 + load * 100 - ok;
+        return overCap * 10_000 + load * 100 - ok;
       };
       return rank(a) - rank(b);
     });
   };
 
   return async (start, len) => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException('This operation was aborted', 'AbortError');
+    }
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
     let lastError: unknown;
     for (const peer of orderedPeers(peers)) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException('This operation was aborted', 'AbortError');
+      }
       const key = peerKey(peer);
       const peerTag = shortId(key);
       const t0 = Date.now();
       bump(inflight, key, 1);
       try {
         try {
-          const blocks = await fetchFromPeer(node, peer, start, len);
+          const blocks = await fetchFromPeer(node, peer, start, len, signal);
           successes.set(key, (successes.get(key) ?? 0) + 1);
           coolUntil.delete(key);
           log.debug(
@@ -293,13 +346,17 @@ export const peerRangeFetcher = (
           log.debug(
             `range #${start}+${len} from ${peerTag} failed: ${String(err)}`,
           );
-          if (transportFailed(err)) {
-            coolUntil.set(key, Date.now() + PEER_TIMEOUT_COOLDOWN_MS);
-            log.debug(`peer ${peerTag} cooling down after transport failure`);
+          if (signal?.aborted || abortedError(err)) throw err;
+          if (skipByHeight(err)) {
+            coolPeer(
+              key,
+              peerTag,
+              transportFailed(err) ? 'transport failure' : 'refusal',
+            );
             continue;
           }
           try {
-            const blocks = await fetchByHeight(node, peer, start, len);
+            const blocks = await fetchByHeight(node, peer, start, len, signal);
             successes.set(key, (successes.get(key) ?? 0) + 1);
             coolUntil.delete(key);
             log.debug(
@@ -309,8 +366,13 @@ export const peerRangeFetcher = (
             return blocks;
           } catch (fallback) {
             lastError = fallback;
-            if (transportFailed(fallback)) {
-              coolUntil.set(key, Date.now() + PEER_TIMEOUT_COOLDOWN_MS);
+            if (signal?.aborted || abortedError(fallback)) throw fallback;
+            if (skipByHeight(fallback) || peerRefused(fallback)) {
+              coolPeer(
+                key,
+                peerTag,
+                transportFailed(fallback) ? 'transport failure' : 'refusal',
+              );
             }
             log.debug(
               `by-height #${start}+${len} from ${peerTag} failed: ${String(fallback)}`,
@@ -459,6 +521,7 @@ const runPipeline = async (
         ready.set(key, {chunk, blocks});
       })
       .catch((err: unknown) => {
+        if (aborted(options.signal) || abortedError(err)) return;
         const message = err instanceof Error ? err.message : String(err);
         stopped = `fetch failed at #${chunk.start}: ${message}`;
       })
@@ -581,7 +644,11 @@ export const syncFromPeers = async (
   store: BlockStore,
   options: SyncOptions = {},
 ): Promise<void> => {
-  const fetchRange = peerRangeFetcher(node);
+  const fetchRange = peerRangeFetcher(
+    node,
+    () => connectedPeers(node),
+    options.signal,
+  );
   await sync(
     store,
     async (start, len) => {
@@ -593,7 +660,11 @@ export const syncFromPeers = async (
         }
         await wait(500, options.signal);
       }
-      if (aborted(options.signal)) return [];
+      if (aborted(options.signal)) {
+        throw options.signal?.reason instanceof Error
+          ? options.signal.reason
+          : new DOMException('This operation was aborted', 'AbortError');
+      }
       return fetchRange(start, len);
     },
     options,

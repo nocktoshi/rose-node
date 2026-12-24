@@ -133,25 +133,35 @@ export const registerReqRes = async (
  * Open a stream, send one request, and read the single response (Phase 2 active
  * path; gossip reception needs only {@link registerReqRes}).
  */
+const abortError = (signal?: AbortSignal): Error => {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  return new DOMException('This operation was aborted', 'AbortError');
+};
+
 export const sendRequest = async (
   node: Swarm,
   peer: PeerId | Multiaddr | Multiaddr[],
   request: NockchainRequest,
   protocols: readonly string[] = REQ_RES_PROTOCOLS,
   timeoutMs = 12_000,
+  signal?: AbortSignal,
 ): Promise<NockchainResponse> => {
+  if (signal?.aborted) throw abortError(signal);
   let stream: Stream | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
   const abort = (err: Error): void => {
     if (stream && stream.status === 'open') stream.abort(err);
   };
+  let onAbort: (() => void) | undefined;
   try {
     return await new Promise<NockchainResponse>((resolve, reject) => {
       const finish = (settle: () => void): void => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
         settle();
       };
       timer = setTimeout(() => {
@@ -159,9 +169,16 @@ export const sendRequest = async (
         abort(err);
         finish(() => reject(err));
       }, timeoutMs);
+      onAbort = () => {
+        const err = abortError(signal);
+        abort(err);
+        finish(() => reject(err));
+      };
+      signal?.addEventListener('abort', onAbort, {once: true});
       void (async () => {
         try {
           stream = await node.dialProtocol(peer, [...protocols]);
+          if (signal?.aborted) throw abortError(signal);
           await writeFrame(stream, encodeRequest(request));
           const bytes = await readToEnd(stream, FRAME_MAX_BYTES);
           if (bytes.byteLength === 0) throw new Error('empty response');
@@ -179,6 +196,7 @@ export const sendRequest = async (
     });
   } finally {
     if (timer) clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
     if (stream && stream.status === 'open') {
       stream.abort(new Error('request complete'));
     }

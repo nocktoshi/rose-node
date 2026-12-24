@@ -229,6 +229,19 @@ describe('syncOnce', () => {
     expect(planSync(store).missing).toBe(0);
   });
 
+  it('stops cleanly when aborted', async () => {
+    const abort = new AbortController();
+    const fetch: SyncFetcher = async (start, len) => {
+      abort.abort();
+      return chainFetcher()(start, len);
+    };
+    const res = await syncOnce(store, fetch, {
+      concurrency: 1,
+      signal: abort.signal,
+    });
+    expect(res.stopped).toBe('aborted');
+  });
+
   it('does not let a failed peer block the others', async () => {
     let calls = 0;
     const fetch: SyncFetcher = async (start, len) => {
