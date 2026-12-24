@@ -6,16 +6,16 @@
 
 set -eu
 
-IMAGE="${ROSE_NODE_IMAGE:-ghcr.io/nocktoshi/rose-node:latest}"
 NAME="${ROSE_NODE_NAME:-rose-node}"
 DASHBOARD_PORT="${ROSE_NODE_DASHBOARD_PORT:-8787}"
 GRPC_PORT="${ROSE_NODE_GRPC_PORT:-50051}"
 BIND="${ROSE_NODE_BIND:-127.0.0.1}"
 DATA="${ROSE_NODE_DATA:-/var/lib/rose-node}"
+BIN_DIR="${ROSE_NODE_BIN_DIR:-/usr/local/bin}"
 SCRIPT_URL="${ROSE_NODE_SCRIPT_URL:-https://raw.githubusercontent.com/nocktoshi/rose-node/main/scripts/rose-node}"
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Run this as root: curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh" >&2
+  echo "Need sudo. Please run: curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh" >&2
   exit 1
 fi
 
@@ -24,32 +24,17 @@ if ! command -v docker >/dev/null 2>&1; then
   curl -fsSL https://get.docker.com | sh
 fi
 
-mkdir -p "$DATA"
-
-echo "Pulling ${IMAGE}..."
-if ! docker pull "$IMAGE"; then
-  echo "Could not pull ${IMAGE}." >&2
-  echo "Set ROSE_NODE_IMAGE if you were given a different name." >&2
-  exit 1
-fi
-
-docker run -d \
-  --name "$NAME" \
-  --restart unless-stopped \
-  -p "${BIND}:${DASHBOARD_PORT}:8787" \
-  -p "${BIND}:${GRPC_PORT}:50051" \
-  -v "${DATA}:/data" \
-  "$IMAGE" >/dev/null
-
 echo "Installing rose-node command..."
 if [ -f "$(dirname "$0")/scripts/rose-node" ]; then
-  cp "$(dirname "$0")/scripts/rose-node" /usr/local/bin/rose-node
+  cp "$(dirname "$0")/scripts/rose-node" "${BIN_DIR}/rose-node"
 else
-  curl -fsSL "$SCRIPT_URL" -o /usr/local/bin/rose-node
+  curl -fsSL "$SCRIPT_URL" -o "${BIN_DIR}/rose-node"
 fi
-chmod 755 /usr/local/bin/rose-node
+chmod 755 "${BIN_DIR}/rose-node"
 
 echo "🌹 Starting rose-node..."
+"${BIN_DIR}/rose-node" update
+
 i=0
 while [ "$i" -lt 60 ]; do
   if command -v curl >/dev/null 2>&1; then
