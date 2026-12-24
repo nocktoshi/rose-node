@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "build:proto": "bash scripts/generate-proto.sh",
+    "build:proto": "bash ./scripts/generate-proto.sh",
     "ci": "npm run build:proto && npm run build"
   },
   "dependencies": {
