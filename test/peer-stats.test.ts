@@ -1,3 +1,6 @@
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
 import {
   blockPropagationMs,
@@ -8,8 +11,10 @@ import {
   notePeerResponse,
   peerTraffic,
   resetPeerStats,
+  startPeerStatsPersist,
 } from '../src/network/peer-stats.js';
 import {GrpcRuntime} from '../src/grpc-server/runtime.js';
+import {BlockStore} from '../src/storage/index.js';
 
 afterEach(() => {
   resetPeerStats();
@@ -57,5 +62,42 @@ describe('peer traffic stats', () => {
   it('converts Urbit page timestamps to propagation delay', () => {
     const timestamp = 0x8000_000c_ce9e_0d80n + 1_700_000_000n;
     expect(blockPropagationMs(timestamp, 1_700_000_002_000)).toBe(2000);
+  });
+
+  it('restores counters from LMDB after a coalesced flush', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rose-node-peer-stats-'));
+    let store = BlockStore.open(dir);
+    const persist = startPeerStatsPersist(store, 60_000);
+    try {
+      notePeerProtocol('peer-a', '/nockchain-2-req-res');
+      notePeerRequest('peer-a', 120, 1);
+      notePeerResponse('peer-a', 4000, 80);
+      notePeerFailure('peer-a', true);
+      notePeerBlock('peer-a', 1500);
+      await persist.stop();
+      await store.close();
+
+      resetPeerStats();
+      expect(peerTraffic('peer-a').requests).toBe(0);
+
+      store = BlockStore.open(dir);
+      const restored = startPeerStatsPersist(store, 60_000);
+      expect(peerTraffic('peer-a')).toEqual({
+        generation: 2,
+        requests: 1,
+        bytesSent: 120,
+        bytesReceived: 4000,
+        averageRoundTripMs: 80,
+        averageBatchSize: 1,
+        failures: 1,
+        timeouts: 1,
+        blocks: 1,
+        averageBlockPropagationMs: 1500,
+      });
+      await restored.stop();
+    } finally {
+      await store.close();
+      rmSync(dir, {recursive: true, force: true});
+    }
   });
 });

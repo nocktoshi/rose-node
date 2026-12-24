@@ -19,6 +19,10 @@ import {
   type PeerReseeder,
   type Swarm,
 } from '../network/index.js';
+import {
+  startPeerStatsPersist,
+  type PeerStatsPersistHandle,
+} from '../network/peer-stats.js';
 import {BlockStore} from '../storage/index.js';
 import {log} from '../log.js';
 import {TipFollower, type TipFollowerEvents} from './tip-follower.js';
@@ -67,6 +71,7 @@ export const createRoseNode = async (
     `store ${config.dataDir} tip=${tip ? `#${tip.height}` : 'none'} ` +
       `proofs=${config.storeProofs !== false}`,
   );
+  const peerStats: PeerStatsPersistHandle = startPeerStatsPersist(store);
   const validator = config.validator ?? new IndexValidator();
   const follower = new TipFollower(store, validator, events);
 
@@ -101,6 +106,7 @@ export const createRoseNode = async (
       await swarm.stop();
     },
     closeStore: async (): Promise<void> => {
+      await peerStats.stop();
       await store.close();
     },
   };

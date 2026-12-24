@@ -8,6 +8,7 @@
  *  - `locator`:   block-id → {@link BodyLocator} (into the static files)
  *  - `canonical`: height → block-id (the heaviest chain)
  *  - `meta`:      'tip' → {@link StoredTip}
+ *  - `peer_stats`: peer-id → {@link StoredPeerTraffic} (best-effort counters)
  *
  * A block is persisted body-first (fsync'd static file) then index-second (one
  * atomic LMDB transaction), so a crash never leaves an index entry pointing at
@@ -27,6 +28,28 @@ import {StaticFiles, type BodyLocator} from './static-files.js';
 
 /** Default mempool cap (~600B/tx → ~30 MB at the default). */
 const DEFAULT_MAX_MEMPOOL_TXS = 50_000;
+
+/** Persisted GetPeerStats counters. Operational data, not consensus. */
+export interface StoredPeerTraffic {
+  generation: number;
+  requests: number;
+  bytesSent: number;
+  bytesReceived: number;
+  rttSumMs: number;
+  rttCount: number;
+  batchSum: number;
+  batchCount: number;
+  failures: number;
+  timeouts: number;
+  blocks: number;
+  propagationSumMs: number;
+  propagationCount: number;
+}
+
+export interface StoredPeerStat {
+  readonly id: string;
+  readonly stats: StoredPeerTraffic;
+}
 
 /**
  * LMDB ordered-binary keys. A string containing `\0` is stored and read back
@@ -214,6 +237,7 @@ export class BlockStore {
     private readonly noteDeltas: Database<NoteDelta, string>,
     private readonly txRecords: Database<TxRecord, string>,
     private readonly txBlocks: Database<string, string>,
+    private readonly peerStats: Database<StoredPeerTraffic, string>,
     private readonly bodies: StaticFiles,
     private readonly storeProofs: boolean,
     private readonly maxMempoolTxs: number,
@@ -239,6 +263,9 @@ export class BlockStore {
     const noteDeltas = env.openDB<NoteDelta, string>({name: 'note_deltas'});
     const txRecords = env.openDB<TxRecord, string>({name: 'tx_records'});
     const txBlocks = env.openDB<string, string>({name: 'tx_blocks'});
+    const peerStats = env.openDB<StoredPeerTraffic, string>({
+      name: 'peer_stats',
+    });
     const bodies = new StaticFiles(join(dir, 'static'));
     bodies.open();
 
@@ -255,6 +282,7 @@ export class BlockStore {
       noteDeltas,
       txRecords,
       txBlocks,
+      peerStats,
       bodies,
       options.storeProofs ?? true,
       options.maxMempoolTxs ?? DEFAULT_MAX_MEMPOOL_TXS,
@@ -600,6 +628,28 @@ export class BlockStore {
         return;
       }
     }
+  }
+
+  /** Snapshot of persisted peer counters. Values are copied out of LMDB. */
+  loadPeerStats(): StoredPeerStat[] {
+    const rows: StoredPeerStat[] = [];
+    for (const {key, value} of this.peerStats.getRange()) {
+      rows.push({id: key, stats: {...value}});
+    }
+    return rows;
+  }
+
+  /**
+   * Best-effort peer-stat write. Uses an async LMDB transaction so block
+   * commits (`transactionSync`) keep the write lock.
+   */
+  async savePeerStats(entries: readonly StoredPeerStat[]): Promise<void> {
+    if (entries.length === 0) return;
+    await this.env.transaction(() => {
+      for (const {id, stats} of entries) {
+        void this.peerStats.put(id, {...stats});
+      }
+    });
   }
 
   async close(): Promise<void> {

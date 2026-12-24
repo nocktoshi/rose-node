@@ -3,4 +3,10 @@
 export {StaticFiles} from './static-files.js';
 export type {BodyLocator} from './static-files.js';
 export {BlockStore} from './provider.js';
-export type {AcceptResult, Header, Tip} from './provider.js';
+export type {
+  AcceptResult,
+  Header,
+  StoredPeerStat,
+  StoredPeerTraffic,
+  Tip,
+} from './provider.js';

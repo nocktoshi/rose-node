@@ -188,4 +188,50 @@ describe('BlockStore', () => {
     ]);
     expect(store.notesForLock('lock-b')).toEqual([]);
   });
+
+  it('persists peer stats across reopen', async () => {
+    await store.savePeerStats([
+      {
+        id: 'peer-a',
+        stats: {
+          generation: 2,
+          requests: 3,
+          bytesSent: 90,
+          bytesReceived: 400,
+          rttSumMs: 120,
+          rttCount: 3,
+          batchSum: 3,
+          batchCount: 3,
+          failures: 1,
+          timeouts: 1,
+          blocks: 2,
+          propagationSumMs: 800,
+          propagationCount: 2,
+        },
+      },
+    ]);
+    await store.close();
+
+    store = BlockStore.open(dir);
+    expect(store.loadPeerStats()).toEqual([
+      {
+        id: 'peer-a',
+        stats: {
+          generation: 2,
+          requests: 3,
+          bytesSent: 90,
+          bytesReceived: 400,
+          rttSumMs: 120,
+          rttCount: 3,
+          batchSum: 3,
+          batchCount: 3,
+          failures: 1,
+          timeouts: 1,
+          blocks: 2,
+          propagationSumMs: 800,
+          propagationCount: 2,
+        },
+      },
+    ]);
+  });
 });
