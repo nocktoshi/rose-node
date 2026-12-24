@@ -82,7 +82,6 @@ case "$cmd" in
       docker rm "$NAME" >/dev/null
     fi
     start_container
-    echo "🌹 🌹 🌹 rose-node started! 🌹 🌹 🌹 "
     ;;
   status)
     need_docker
