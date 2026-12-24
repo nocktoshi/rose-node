@@ -64,7 +64,7 @@ const isValidDigest = (id: string): boolean => {
 };
 
 /** Known supported page versions. */
-const SUPPORTED_VERSIONS = new Set([1]);
+const SUPPORTED_VERSIONS = new Set([0, 1]);
 
 const pageAsHeader = (page: Page, chain?: ChainLookup): Header => {
   const timestamps: bigint[] = [page.timestamp];

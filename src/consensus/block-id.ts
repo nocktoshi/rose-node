@@ -90,25 +90,50 @@ const hashTxIds = (n: NounTree): DigestBelts => {
 };
 
 /**
- * `hash:coinbase-split` — a `z-map lock-hash → coins` treap. A node is
- * `[[key=hash val=coins] l=ztree r=ztree]`; the entry hashes as
- * `[hash+key leaf+val]`.
+ * `hash:sig` (`tx-engine-0`) — `[leaf+m hashable-pubkeys]`. Each pubkey hashes
+ * as `hash+(hash:schnorr-pubkey pk)` = `leaf+pk`.
  */
-const hashCoinbase = (n: NounTree): DigestBelts => {
+const hashPubkeys = (n: NounTree): DigestBelts => {
+  if (n.tag === 'atom') return leafHash(n);
+  const [item, rest] = asCell(n);
+  const [left, right] = asCell(rest);
+  return hashPair(
+    leafHash(item),
+    hashPair(hashPubkeys(left), hashPubkeys(right)),
+  );
+};
+
+const hashSig = (sig: NounTree): DigestBelts => {
+  const [m, pubkeys] = asCell(sig);
+  return hashPair(leafHash(m), hashPubkeys(pubkeys));
+};
+
+/**
+ * `hash:coinbase-split`. A z-map node is
+ * `[[key val] l=ztree r=ztree]`. v1 keys are lock-hash digests
+ * (`[hash+key leaf+val]`); v0 keys are `$sig` locks (`[hashable:sig leaf+val]`).
+ */
+const hashCoinbase = (n: NounTree, v1: boolean): DigestBelts => {
   if (n.tag === 'atom') return leafHash(n);
   const [entry, rest] = asCell(n);
   const [key, val] = asCell(entry);
   const [left, right] = asCell(rest);
+  const keyHash = v1 ? readDigest(key) : hashSig(key);
   return hashPair(
-    hashPair(readDigest(key), leafHash(val)),
-    hashPair(hashCoinbase(left), hashCoinbase(right)),
+    hashPair(keyHash, leafHash(val)),
+    hashPair(hashCoinbase(left, v1), hashCoinbase(right, v1)),
   );
 };
 
 const pageFields = (page: NounTree): NounTree[] => {
+  const v1 =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n;
+  const count = v1 ? 12 : 11;
   const fields: NounTree[] = [];
   let cur = page;
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < count - 1; i++) {
     const [head, tail] = asCell(cur);
     fields.push(head);
     cur = tail;
@@ -123,18 +148,25 @@ export type HashProofFn = (proof: NounTree) => DigestBelts;
 /** The block commitment digest (`hashable-block-commitment`) — needs no proof. */
 export const computeBlockCommitment = (page: NounTree): DigestBelts => {
   const f = pageFields(page);
-  // [version, digest, pow, parent, tx-ids, coinbase, timestamp, epoch,
-  //  target, accumulated-work, height, msg]
+  const o =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n
+      ? 1
+      : 0;
+  // v1: [version, digest, pow, parent, tx-ids, coinbase, timestamp, epoch,
+  //      target, accumulated-work, height, msg]
+  // v0: the same tuple without the leading version.
   return foldTuple([
-    readDigest(f[3]!), // hash+parent
-    hashTxIds(f[4]!), // hash+(hash-hashable tx-ids)
-    hashCoinbase(f[5]!), // hash+(hash coinbase)
-    leafHash(f[6]!), // leaf+timestamp
-    leafHash(f[7]!), // leaf+epoch-counter
-    leafHash(f[8]!), // leaf+target
-    leafHash(f[9]!), // leaf+accumulated-work
-    leafHash(f[10]!), // leaf+height
-    leafHash(f[11]!), // leaf+msg
+    readDigest(f[o + 2]!), // hash+parent
+    hashTxIds(f[o + 3]!), // hash+(hash-hashable tx-ids)
+    hashCoinbase(f[o + 4]!, o === 1), // hash+(hash coinbase)
+    leafHash(f[o + 5]!), // leaf+timestamp
+    leafHash(f[o + 6]!), // leaf+epoch-counter
+    leafHash(f[o + 7]!), // leaf+target
+    leafHash(f[o + 8]!), // leaf+accumulated-work
+    leafHash(f[o + 9]!), // leaf+height
+    leafHash(f[o + 10]!), // leaf+msg
   ]);
 };
 
@@ -213,10 +245,14 @@ export const computeBlockIdBelts = (
   hashProof: HashProofFn,
 ): DigestBelts => {
   void hashProof;
-  return hashPair(
-    powDigest(pageFields(page)[2]!),
-    computeBlockCommitment(page),
-  );
+  const fields = pageFields(page);
+  const o =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n
+      ? 1
+      : 0;
+  return hashPair(powDigest(fields[o + 1]!), computeBlockCommitment(page));
 };
 
 export const computeBlockId = (
@@ -224,6 +260,14 @@ export const computeBlockId = (
   hashProof: HashProofFn,
 ): string => digestToBase58(computeBlockIdBelts(page, hashProof));
 
-/** The block-id stored in the page (`digest`, field 1), as base58. */
-export const storedBlockId = (page: NounTree): string =>
-  digestToBase58(readDigest(pageFields(page)[1]!));
+/** The block-id stored in the page (`digest`), as base58. */
+export const storedBlockId = (page: NounTree): string => {
+  const fields = pageFields(page);
+  const o =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n
+      ? 1
+      : 0;
+  return digestToBase58(readDigest(fields[o]!));
+};

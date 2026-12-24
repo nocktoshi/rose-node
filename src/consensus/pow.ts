@@ -66,9 +66,14 @@ const mergeBignum = (n: NounTree): bigint => {
 };
 
 const pageFields = (page: NounTree): NounTree[] => {
+  const v1 =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n;
+  const count = v1 ? 12 : 11;
   const fields: NounTree[] = [];
   let cur = page;
-  for (let i = 0; i < 11; i++) {
+  for (let i = 0; i < count - 1; i++) {
     const [head, tail] = asCell(cur);
     fields.push(head);
     cur = tail;
@@ -99,12 +104,18 @@ const AI_POW = cord('ai-pow');
 /** Verify the puzzle-commitment + difficulty-target of a page's proof. */
 export const verifyPow = (page: NounTree): PowCheckResult => {
   const f = pageFields(page);
-  const pow = f[2]!;
+  const o =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n
+      ? 1
+      : 0;
+  const pow = f[o + 1]!;
   if (pow.tag === 'atom') return {status: 'no-proof'};
 
   const proof = pow.tail; // [~ artifact] → artifact
   if (proof.tag !== 'atom' && asAtom(asCell(proof)[0]) === AI_POW) {
-    return {status: 'ai-unverified', target: mergeBignum(f[8]!)};
+    return {status: 'ai-unverified', target: mergeBignum(f[o + 7]!)};
   }
   const objects = asCell(asCell(proof)[1])[0]; // proof.objects
   if (objects.tag === 'atom') return {status: 'bad-puzzle'};
@@ -123,7 +134,7 @@ export const verifyPow = (page: NounTree): PowCheckResult => {
   if (!puzzleOk) return {status: 'bad-puzzle'};
 
   const proofHash = proofToPow(proof);
-  const target = mergeBignum(f[8]!);
+  const target = mergeBignum(f[o + 7]!);
   return proofHash <= target
     ? {status: 'ok', proofHash, target}
     : {status: 'bad-target', proofHash, target};

@@ -29,6 +29,8 @@ const MAX_RANGE = 32;
 const MIN_RANGE = 1;
 const RANGE_TIMEOUT_MS = 20_000;
 const IDLE_WAIT_MS = 250;
+const PEER_INFLIGHT_CAP = 2;
+const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 
 export interface FetchedTx {
   readonly txId: string;
@@ -93,6 +95,11 @@ const chunksOf = (plan: SyncPlan, rangeLen: number): SyncChunk[] => {
   return chunks;
 };
 
+const yieldLoop = (): Promise<void> =>
+  new Promise(resolve => {
+    setImmediate(resolve);
+  });
+
 const heardBlock = (
   message: Uint8Array,
   txs: readonly FetchedTx[],
@@ -102,17 +109,22 @@ const heardBlock = (
   txs,
 });
 
-const blocksFromEnvelope = (
+const blocksFromEnvelope = async (
   envelope: ResponseEnvelope | undefined,
-): FetchedBlock[] => {
+): Promise<FetchedBlock[]> => {
   if (!envelope) return [];
   if (envelope.kind === 'HeardBlockRangeWithTxs' && envelope.rangeBlocks) {
-    return envelope.rangeBlocks.map(block =>
-      heardBlock(
-        block.blockMessage,
-        block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
-      ),
-    );
+    const blocks: FetchedBlock[] = [];
+    for (const block of envelope.rangeBlocks) {
+      blocks.push(
+        heardBlock(
+          block.blockMessage,
+          block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
+        ),
+      );
+      await yieldLoop();
+    }
+    return blocks;
   }
   if (envelope.kind === 'HeardBlockWithTxs' || envelope.kind === 'HeardBlock') {
     return [
@@ -152,7 +164,7 @@ const fetchFromPeer = async (
     const reason = item?.error ?? item?.status ?? 'missing';
     throw new Error(`range #${start}+${len} ${reason}`);
   }
-  const blocks = blocksFromEnvelope(item.envelope);
+  const blocks = await blocksFromEnvelope(item.envelope);
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
@@ -179,9 +191,10 @@ const fetchByHeight = async (
   const found = new Map<number, FetchedBlock>();
   for (const item of response.results) {
     if (item.status !== 'Result') continue;
-    const blocks = blocksFromEnvelope(item.envelope);
+    const blocks = await blocksFromEnvelope(item.envelope);
     const block = blocks[0];
     if (block) found.set(item.itemId, block);
+    await yieldLoop();
   }
   const out: FetchedBlock[] = [];
   for (let i = 0; i < len; i++) {
@@ -192,47 +205,120 @@ const fetchByHeight = async (
   return out;
 };
 
+const errorText = (err: unknown): string => {
+  if (err instanceof Error) {
+    return err.name === 'Error' ? err.message : `${err.name}: ${err.message}`;
+  }
+  return String(err);
+};
+
+const timedOut = (err: unknown): boolean => {
+  const message = errorText(err);
+  return (
+    message.includes('timed out') ||
+    message.includes('TimeoutError') ||
+    message.includes('aborted due to timeout')
+  );
+};
+
+/** Disconnects and truncated CBOR frames: retry another peer, skip by-height. */
+const transportFailed = (err: unknown): boolean => {
+  if (timedOut(err)) return true;
+  const message = errorText(err);
+  return (
+    message.includes('CBOR decode') ||
+    message.includes('not enough data') ||
+    message.includes('empty response') ||
+    message.includes('connection closed') ||
+    message.includes('stream closed') ||
+    message.includes('The operation was aborted')
+  );
+};
+
+const peerKey = (peer: PeerId): string => peer.toString();
+
 /** Fetch one range from connected peers, trying the next peer on failure. */
 export const peerRangeFetcher = (
   node: Swarm,
   peersFor: () => PeerId[] = () => connectedPeers(node),
 ): SyncFetcher => {
   let cursor = 0;
+  const inflight = new Map<string, number>();
+  const coolUntil = new Map<string, number>();
+  const successes = new Map<string, number>();
+
+  const bump = (map: Map<string, number>, key: string, delta: number): void => {
+    map.set(key, Math.max(0, (map.get(key) ?? 0) + delta));
+  };
+
+  const orderedPeers = (peers: readonly PeerId[]): PeerId[] => {
+    const now = Date.now();
+    const start = peers.length === 0 ? 0 : cursor % peers.length;
+    cursor = peers.length === 0 ? 0 : (cursor + 1) % peers.length;
+    const rotated = peers.map((_, i) => peers[(start + i) % peers.length]!);
+    return rotated.sort((a, b) => {
+      const rank = (peer: PeerId): number => {
+        const key = peerKey(peer);
+        const cooling = (coolUntil.get(key) ?? 0) > now ? 1 : 0;
+        const load = inflight.get(key) ?? 0;
+        const ok = successes.get(key) ?? 0;
+        const overCap = load >= PEER_INFLIGHT_CAP ? 1 : 0;
+        return cooling * 1_000_000 + overCap * 10_000 + load * 100 - ok;
+      };
+      return rank(a) - rank(b);
+    });
+  };
+
   return async (start, len) => {
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
     let lastError: unknown;
-    for (let i = 0; i < peers.length; i++) {
-      const peer = peers[(cursor + i) % peers.length]!;
-      const peerTag = shortId(peer.toString());
+    for (const peer of orderedPeers(peers)) {
+      const key = peerKey(peer);
+      const peerTag = shortId(key);
       const t0 = Date.now();
+      bump(inflight, key, 1);
       try {
-        const blocks = await fetchFromPeer(node, peer, start, len);
-        cursor = (cursor + 1) % peers.length;
-        log.debug(
-          `fetched #${start}+${len} from ${peerTag} ` +
-            `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
-        );
-        return blocks;
-      } catch (err) {
-        lastError = err;
-        log.debug(
-          `range #${start}+${len} from ${peerTag} failed: ${String(err)}`,
-        );
         try {
-          const blocks = await fetchByHeight(node, peer, start, len);
-          cursor = (cursor + 1) % peers.length;
+          const blocks = await fetchFromPeer(node, peer, start, len);
+          successes.set(key, (successes.get(key) ?? 0) + 1);
+          coolUntil.delete(key);
           log.debug(
-            `fetched #${start}+${len} by height from ${peerTag} ` +
+            `fetched #${start}+${len} from ${peerTag} ` +
               `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
           );
           return blocks;
-        } catch (fallback) {
-          lastError = fallback;
+        } catch (err) {
+          lastError = err;
           log.debug(
-            `by-height #${start}+${len} from ${peerTag} failed: ${String(fallback)}`,
+            `range #${start}+${len} from ${peerTag} failed: ${String(err)}`,
           );
+          if (transportFailed(err)) {
+            coolUntil.set(key, Date.now() + PEER_TIMEOUT_COOLDOWN_MS);
+            log.debug(`peer ${peerTag} cooling down after transport failure`);
+            continue;
+          }
+          try {
+            const blocks = await fetchByHeight(node, peer, start, len);
+            successes.set(key, (successes.get(key) ?? 0) + 1);
+            coolUntil.delete(key);
+            log.debug(
+              `fetched #${start}+${len} by height from ${peerTag} ` +
+                `(${blocks.length} block(s), ${Date.now() - t0}ms)`,
+            );
+            return blocks;
+          } catch (fallback) {
+            lastError = fallback;
+            if (transportFailed(fallback)) {
+              coolUntil.set(key, Date.now() + PEER_TIMEOUT_COOLDOWN_MS);
+            }
+            log.debug(
+              `by-height #${start}+${len} from ${peerTag} failed: ${String(fallback)}`,
+            );
+          }
         }
+      } finally {
+        bump(inflight, key, -1);
       }
     }
     throw lastError instanceof Error

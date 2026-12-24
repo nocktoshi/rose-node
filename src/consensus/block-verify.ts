@@ -19,10 +19,15 @@ export type BlockIdResult =
     }
   | {readonly status: 'stripped'};
 
-/** Field 2 (`pow`) of a page noun `[version digest pow parent …]`. */
+/** `pow` of a page noun: v1 `[version digest pow …]`, v0 `[digest pow …]`. */
 const powField = (page: NounTree): NounTree | undefined => {
+  const v1 =
+    page.tag !== 'atom' &&
+    page.head.tag === 'atom' &&
+    page.head.value.value === 1n;
   let cur = page;
-  for (let i = 0; i < 2; i++) {
+  const skip = v1 ? 2 : 1;
+  for (let i = 0; i < skip; i++) {
     if (cur.tag === 'atom') return undefined;
     cur = cur.tail;
   }

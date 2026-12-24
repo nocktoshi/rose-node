@@ -6,9 +6,12 @@
  *   [version digest pow parent tx-ids coinbase
  *    timestamp epoch-counter target accumulated-work height msg]
  *
+ * A v0 page (`tx-engine-0.hoon`) is the same tuple without the leading
+ * `version=%1`. Mainnet used v0 pages through height 38,999.
+ *
  * where `digest` is the tip5 block-id (computed by the miner as
  * `compute-digest`), `pow` is `(unit proof)`, `tx-ids` is a `(z-set tx-id)`
- * treap, `coinbase` is a `(z-map lock-hash coins)` treap, and `target` /
+ * treap, `coinbase` is a z-map of recipients to coins, and `target` /
  * `accumulated-work` are `bignum`s (`[%bn (list u32)]`, LSB 32-bit chunks).
  *
  * Gossip wraps a page as `[%heard-block page]` (see the req-res codec).
@@ -175,50 +178,56 @@ const tupleFields = (n: NounTree, count: number): NounTree[] => {
   return fields;
 };
 
+/** v1 pages start with the atom `version=%1`; v0 pages start with the digest cell. */
+const isV1Page = (page: NounTree): boolean =>
+  page.tag !== 'atom' &&
+  page.head.tag === 'atom' &&
+  page.head.value.value === 1n;
+
 /** Parse a page noun (the tail of a `[%heard-block page]` gossip). */
 export const parsePage = (page: NounTree): Page => {
-  const [
-    version,
-    digest,
-    pow,
-    parent,
-    txIds,
-    coinbase,
-    timestamp,
-    epochCounter,
-    target,
-    accumulatedWork,
-    height,
-    // msg (field 12) is left unparsed.
-  ] = tupleFields(page, 12);
+  const v1 = isV1Page(page);
+  const fields = tupleFields(page, v1 ? 12 : 11);
+  const offset = v1 ? 1 : 0;
+  const digest = fields[offset]!;
+  const pow = fields[offset + 1]!;
+  const parent = fields[offset + 2]!;
+  const txIds = fields[offset + 3]!;
+  const coinbase = fields[offset + 4]!;
+  const timestamp = fields[offset + 5]!;
+  const epochCounter = fields[offset + 6]!;
+  const target = fields[offset + 7]!;
+  const accumulatedWork = fields[offset + 8]!;
+  const height = fields[offset + 9]!;
+  const msg = fields[offset + 10]!;
 
   const ids: string[] = [];
-  walkZtree(txIds!, item => ids.push(digestToId(item)));
+  walkZtree(txIds, item => ids.push(digestToId(item)));
 
   const coinbaseEntries: CoinbaseEntry[] = [];
-  walkZtree(coinbase!, item => {
+  walkZtree(coinbase, item => {
     if (item.tag === 'atom') return;
     const [key, val] = asCell(item);
     coinbaseEntries.push({id: entryId(key), coins: asAtom(val)});
   });
-  const classified = classifyPow(pow!);
+  const classified = classifyPow(pow);
 
   return {
-    version: Number(asAtom(version!)),
-    blockId: digestToId(digest!),
-    hasPow: pow!.tag !== 'atom',
+    version: v1 ? 1 : 0,
+    blockId: digestToId(digest),
+    hasPow: pow.tag !== 'atom',
     puzzle: classified.puzzle,
     proofVersion: classified.proofVersion,
-    parent: digestToId(parent!),
+    parent: digestToId(parent),
     txIds: ids,
     coinbaseRecipients: coinbaseEntries.length,
     coinbase: coinbaseEntries,
-    timestamp: asAtom(timestamp!),
-    epochCounter: asAtom(epochCounter!),
-    target: mergeBignum(target!),
-    accumulatedWork: mergeBignum(accumulatedWork!),
-    height: asAtom(height!),
-    msg: jamTree(tupleFields(page, 12)[11]!),
+    timestamp: asAtom(timestamp),
+    epochCounter: asAtom(epochCounter),
+    target: mergeBignum(target),
+    accumulatedWork: mergeBignum(accumulatedWork),
+    height: asAtom(height),
+    msg: jamTree(msg),
   };
 };
 
@@ -299,13 +308,19 @@ export const stripPageProof = (message: Uint8Array): Uint8Array => {
     if (!noun || noun.tag === 'atom') return message;
     if (cordToString(asAtom(noun.head)) !== 'heard-block') return message;
 
-    const [version, afterVersion] = asCell(noun.tail);
-    const [digest, afterDigest] = asCell(afterVersion);
-    const [, afterPow] = asCell(afterDigest); // drop the pow field
-    const strippedPage = cons(
-      version,
-      cons(digest, cons(atom(UBig.zero()), afterPow)),
-    );
+    const page = noun.tail;
+    const strippedPage = isV1Page(page)
+      ? (() => {
+          const [version, afterVersion] = asCell(page);
+          const [digest, afterDigest] = asCell(afterVersion);
+          const [, afterPow] = asCell(afterDigest); // drop the pow field
+          return cons(version, cons(digest, cons(atom(UBig.zero()), afterPow)));
+        })()
+      : (() => {
+          const [digest, afterDigest] = asCell(page);
+          const [, afterPow] = asCell(afterDigest);
+          return cons(digest, cons(atom(UBig.zero()), afterPow));
+        })();
     return jamTree(cons(noun.head, strippedPage));
   } catch {
     return message; // not a cueable heard-block — leave untouched
