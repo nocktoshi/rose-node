@@ -25,6 +25,7 @@ export interface TuiMetrics {
 }
 
 const ESC = '\u001b[';
+const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
 const bar = (percent: number, width: number): string => {
   const filled = Math.max(
@@ -36,10 +37,42 @@ const bar = (percent: number, width: number): string => {
 
 const mb = (n: number): string => `${(n / 1_048_576).toFixed(1)} MB`;
 
-const clip = (text: string, width: number): string =>
-  text.length <= width
-    ? text.padEnd(width)
-    : text.slice(0, Math.max(0, width - 1)) + '…';
+/** Terminal columns occupied by one grapheme. Emoji are two columns wide. */
+const graphemeWidth = (grapheme: string): number => {
+  if (grapheme === '' || /^\p{M}+$/u.test(grapheme)) return 0;
+  if (/\p{Extended_Pictographic}/u.test(grapheme)) return 2;
+  const cp = grapheme.codePointAt(0) ?? 0;
+  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  return 1;
+};
+
+export const displayWidth = (text: string): number => {
+  let width = 0;
+  for (const {segment} of graphemes.segment(text)) {
+    width += graphemeWidth(segment);
+  }
+  return width;
+};
+
+const clip = (text: string, width: number): string => {
+  const current = displayWidth(text);
+  if (current === width) return text;
+  if (current < width) return text + ' '.repeat(width - current);
+
+  const ellipsis = '…';
+  const budget = Math.max(0, width - displayWidth(ellipsis));
+  let out = '';
+  let used = 0;
+  for (const {segment} of graphemes.segment(text)) {
+    const next = graphemeWidth(segment);
+    if (used + next > budget) break;
+    out += segment;
+    used += next;
+  }
+  out += ellipsis;
+  used += displayWidth(ellipsis);
+  return used < width ? out + ' '.repeat(width - used) : out;
+};
 
 export const renderTui = (
   metrics: TuiMetrics,
@@ -57,8 +90,17 @@ export const renderTui = (
   };
   const lines: string[] = [];
   const state =
-    metrics.tipHeight === null ? 'waiting' : synced ? '🟢 synced' : '⏳ syncing';
-  lines.push(clip(`🌹 🌹 🌹 rose-node  ${state}  ${now.toLocaleTimeString()} 🌹 🌹 🌹`, width));
+    metrics.tipHeight === null
+      ? 'waiting'
+      : synced
+        ? '🟢 synced'
+        : '⏳ syncing';
+  lines.push(
+    clip(
+      `🌹 🌹 🌹 rose-node  ${state}  ${now.toLocaleTimeString()} 🌹 🌹 🌹`,
+      width,
+    ),
+  );
   lines.push(clip(''.padEnd(width, '-'), width));
   const tip =
     metrics.tipHeight === null ? 'none' : formatTip(metrics.tipHeight);

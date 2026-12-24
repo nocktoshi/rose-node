@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {formatEta, formatProgress} from '../src/dashboard/progress.js';
-import {renderTui} from '../src/dashboard/tui.js';
+import {displayWidth, renderTui} from '../src/dashboard/tui.js';
 import {runStatus} from '../src/dashboard/status.js';
 import {startDashboard} from '../src/dashboard/server.js';
 import {DashboardState} from '../src/dashboard/state.js';
@@ -62,6 +62,39 @@ describe('tui', () => {
     expect(frame).toContain('2h 10m');
     expect(frame).toContain('peers 4');
     expect(frame).toContain('q quit');
+  });
+
+  it('pads every line to the terminal width even with emoji', () => {
+    const metrics = {
+      tipHeight: '209476',
+      backfillRatio: 30,
+      indexed: 10,
+      missing: 20,
+      gaps: 1,
+      peers: 4,
+      mempool: 2,
+      gossip: {blocks: 1, txs: 2, rejected: 0, errors: 0},
+      events: [],
+      memory: {rss: 10_000_000, heapUsed: 5_000_000},
+      cpuPercent: 1.5,
+      throughput: 5,
+      etaSeconds: 7800,
+      synced: false,
+    };
+    const now = new Date('2026-12-24T00:32:00');
+    for (const synced of [false, true]) {
+      const frame = renderTui(
+        {...metrics, synced, backfillRatio: synced ? 100 : 30},
+        {columns: 80, rows: 24},
+        now,
+      );
+      const lines = frame.split('\n');
+      expect(lines[0]).toContain('🌹');
+      expect(lines[0]).toContain(synced ? '🟢 synced' : '⏳ syncing');
+      for (const line of lines) {
+        expect(displayWidth(line)).toBe(80);
+      }
+    }
   });
 });
 
