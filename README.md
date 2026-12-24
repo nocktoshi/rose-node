@@ -80,6 +80,8 @@ rose-node update
 
 The dashboard is `http://127.0.0.1:8787` and gRPC is `127.0.0.1:50051`. `grpcurl -plaintext localhost:50051 list` uses server reflection. `ROSE_NODE_DASHBOARD_PORT`, `ROSE_NODE_GRPC_PORT`, and `ROSE_NODE_BIND` change those addresses. `ROSE_NODE_DATA` changes the index directory. `ROSE_NODE_IMAGE` selects a different image than `ghcr.io/nocktoshi/rose-node:latest`. `rose-node update` pulls that image and recreates the container; `/var/lib/rose-node` is kept.
 
+The public explorer at [docs.nockchain.net](https://docs.nockchain.net) lives in [`website/`](website/). It calls the public RPC server at [https://rpc.nockchain.net](https://rpc.nockchain.net).
+
 ## Run
 
 Requires Node 26 LTS (`.nvmrc`, currently 26.15.1).

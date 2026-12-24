@@ -2,3 +2,5 @@ node_modules
 dist
 data
 equix-wasm/target
+website/node_modules
+website/dist
