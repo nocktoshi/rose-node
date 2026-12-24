@@ -90,7 +90,8 @@ describe('tui', () => {
       );
       const lines = frame.split('\n');
       expect(lines[0]).toContain('🌹');
-      expect(lines[0]).toContain(synced ? '🟢 synced' : '⏳ syncing');
+      expect(lines[0]).toContain('rose-node');
+      expect(lines[1]).toContain(synced ? '🟢 synced' : '⏳ syncing');
       for (const line of lines) {
         expect(displayWidth(line)).toBe(80);
       }

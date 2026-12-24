@@ -97,7 +97,13 @@ export const renderTui = (
         : '⏳ syncing';
   lines.push(
     clip(
-      `🌹 🌹 🌹 rose-node  ${state}  ${now.toLocaleTimeString()} 🌹 🌹 🌹`,
+      `🌹 🌹 🌹 rose-node 🌹 🌹 🌹`,
+      width,
+    ),
+  );
+  lines.push(
+    clip(
+      `${state}  ${now.toLocaleTimeString()}`,
       width,
     ),
   );
