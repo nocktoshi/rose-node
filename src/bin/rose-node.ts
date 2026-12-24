@@ -203,6 +203,8 @@ const runStart = async (): Promise<void> => {
   const node = await createRoseNode(nodeConfig, {
     onBlock: (page, result, message, ctx) => {
       dash.block(page.height, page.blockId, result.newTip);
+      if (result.stored) rpc.noteRefresh(true);
+      if (result.newTip) rpc.markSeedReady();
       if (ctx) rpc.noteBlock(ctx.peerId.toString(), page.timestamp);
       rpc.emit(message);
       log.debug(
@@ -219,17 +221,20 @@ const runStart = async (): Promise<void> => {
     },
     onRejected: (page, validation) => {
       dash.rejected(page.height, validation.reason);
+      rpc.noteRefresh(false);
       log.warn(
         `rejected block #${page.height} ${short(page.blockId)}: ${validation.reason}`,
       );
     },
     onError: err => {
       dash.error();
+      rpc.noteRefresh(false);
       log.debug(`gossip parse error: ${String(err)}`);
     },
   });
 
   writeFileSync(PID_PATH, `${process.pid}\n`);
+  if (node.store.getTip()) rpc.markSeedReady();
 
   const dialed = await node.start();
   log.debug(`dialed ${dialed.length} backbone addr(s)`);
@@ -359,9 +364,13 @@ const runStart = async (): Promise<void> => {
     signal: abort.signal,
     onBlock: page => {
       dash.block(page.height, page.blockId, false);
+      rpc.noteBackfill(true);
       log.debug(
         `sync block #${page.height} ${short(page.blockId)} txs=${page.txIds.length}`,
       );
+    },
+    onError: () => {
+      rpc.noteBackfill(false);
     },
     onPlan: () => {
       refreshProgress();

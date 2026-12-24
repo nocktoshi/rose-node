@@ -24,6 +24,7 @@ import {
 import {reqResStats} from '../network/stats.js';
 import type {BlockStore, NoteRecord} from '../storage/provider.js';
 import {historySpan} from '../dashboard/state.js';
+import {urbitTimestampUnixMs} from '../network/peer-stats.js';
 import type {GrpcRuntime} from './runtime.js';
 
 export interface RpcError {
@@ -248,7 +249,17 @@ export const dispatchMetrics = (
   method: string,
 ): Dispatch<unknown> => {
   if (method === 'GetExplorerMetrics') {
+    const now = Date.now();
     const history = historySpan(store);
+    const activity = runtime.explorerActivity(now);
+    const tip = store.getTip();
+    const tipHeader = tip ? store.getHeader(tip.blockId) : undefined;
+    const tipUnixMs = tipHeader
+      ? urbitTimestampUnixMs(tipHeader.timestamp)
+      : undefined;
+    const cacheAgeSeconds =
+      tipUnixMs === undefined ? 0 : Math.max(0, (now - tipUnixMs) / 1000);
+    const lowest = store.getLowestCanonicalHeight();
     const blocks = runtime.latency('GetBlocks');
     const details = runtime.latency('GetBlockDetails');
     return {
@@ -256,19 +267,19 @@ export const dispatchMetrics = (
         metrics: {
           cache_height: num(history.tipHeight),
           heaviest_height: num(history.tipHeight),
-          cache_lowest_height: num(history.floorHeight),
+          cache_lowest_height: num(lowest ?? history.floorHeight),
           cache_span: history.indexed.toString(),
           cache_coverage_ratio: history.ratio / 100,
-          refresh_age_seconds: 0,
-          backfill_age_seconds: 0,
-          seed_ready: history.indexed > 0,
-          seed_time_seconds: 0,
+          refresh_age_seconds: activity.refreshAgeSeconds ?? cacheAgeSeconds,
+          backfill_age_seconds: activity.backfillAgeSeconds ?? cacheAgeSeconds,
+          seed_ready: activity.seedReady || history.indexed > 0,
+          seed_time_seconds: activity.seedTimeSeconds,
           backfill_resume_height: history.floorHeight?.toString() ?? '-1',
-          cache_age_seconds: 0,
-          refresh_success_count: '0',
-          refresh_error_count: '0',
+          cache_age_seconds: cacheAgeSeconds,
+          refresh_success_count: activity.refreshSuccessCount.toString(),
+          refresh_error_count: activity.refreshErrorCount.toString(),
           backfill_success_count: history.indexed.toString(),
-          backfill_error_count: '0',
+          backfill_error_count: activity.backfillErrorCount.toString(),
           get_blocks_p50_ms: blocks.p50,
           get_blocks_p90_ms: blocks.p90,
           get_blocks_p99_ms: blocks.p99,

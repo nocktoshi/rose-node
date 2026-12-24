@@ -311,12 +311,18 @@ export const isTimeoutError = (err: unknown): boolean => {
 /** Urbit `@da` seconds at the Unix epoch (`0x8000000cce9e0d80`). */
 const URBIT_UNIX_EPOCH_SECS = 0x8000_000c_ce9e_0d80n;
 
+export const urbitTimestampUnixMs = (timestamp: bigint): number | undefined => {
+  if (timestamp < URBIT_UNIX_EPOCH_SECS) return undefined;
+  const unixMs = Number(timestamp - URBIT_UNIX_EPOCH_SECS) * 1000;
+  if (!Number.isFinite(unixMs) || unixMs <= 0) return undefined;
+  return unixMs;
+};
+
 export const blockPropagationMs = (
   timestamp: bigint,
   now = Date.now(),
 ): number | undefined => {
-  if (timestamp < URBIT_UNIX_EPOCH_SECS) return undefined;
-  const unixMs = Number(timestamp - URBIT_UNIX_EPOCH_SECS) * 1000;
-  if (!Number.isFinite(unixMs) || unixMs <= 0) return undefined;
+  const unixMs = urbitTimestampUnixMs(timestamp);
+  if (unixMs === undefined) return undefined;
   return Math.max(0, now - unixMs);
 };

@@ -324,6 +324,12 @@ export class BlockStore {
     return this.canonical.get(Number(height));
   }
 
+  /** Lowest canonical height present in the index, if any. */
+  getLowestCanonicalHeight(): bigint | undefined {
+    const first = [...this.canonical.getKeys({limit: 1})][0];
+    return first === undefined ? undefined : BigInt(first);
+  }
+
   getBlockByHeight(height: bigint): Header | undefined {
     const id = this.getCanonicalId(height);
     return id ? this.getHeader(id) : undefined;

@@ -33,7 +33,20 @@ export interface PeerView {
 
 export type EffectListener = (effect: Uint8Array) => void;
 
+export interface ExplorerActivity {
+  readonly seedReady: boolean;
+  readonly seedTimeSeconds: number;
+  readonly refreshAgeSeconds: number | null;
+  readonly backfillAgeSeconds: number | null;
+  readonly refreshSuccessCount: number;
+  readonly refreshErrorCount: number;
+  readonly backfillErrorCount: number;
+}
+
 const MAX_SAMPLES = 200;
+
+const ageSeconds = (at: number | undefined, now: number): number | null =>
+  at === undefined ? null : Math.max(0, (now - at) / 1000);
 
 const percentile = (samples: readonly number[], p: number): number => {
   if (samples.length === 0) return 0;
@@ -54,6 +67,13 @@ export class GrpcRuntime {
   private readonly samples = new Map<string, number[]>();
   private readonly seen = new Map<string, number>();
   private readonly listeners = new Set<EffectListener>();
+  private readonly startedAt = Date.now();
+  private seedReadyAt: number | undefined;
+  private lastRefreshAt: number | undefined;
+  private lastBackfillAt: number | undefined;
+  private refreshSuccess = 0;
+  private refreshError = 0;
+  private backfillError = 0;
 
   recordRpc(method: string, ms: number): void {
     const list = this.samples.get(method) ?? [];
@@ -81,6 +101,45 @@ export class GrpcRuntime {
 
   noteFailure(peerId: string, timeout = false): void {
     notePeerFailure(peerId, timeout);
+  }
+
+  /** Tip or gossip block stored into the explorer index. */
+  noteRefresh(ok: boolean): void {
+    if (ok) {
+      this.refreshSuccess += 1;
+      this.lastRefreshAt = Date.now();
+      return;
+    }
+    this.refreshError += 1;
+  }
+
+  /** Historical range stored by backfill. */
+  noteBackfill(ok: boolean): void {
+    if (ok) {
+      this.lastBackfillAt = Date.now();
+      return;
+    }
+    this.backfillError += 1;
+  }
+
+  markSeedReady(now = Date.now()): void {
+    if (this.seedReadyAt === undefined) this.seedReadyAt = now;
+  }
+
+  explorerActivity(now = Date.now()): ExplorerActivity {
+    const readyAt = this.seedReadyAt;
+    return {
+      seedReady: readyAt !== undefined,
+      seedTimeSeconds:
+        readyAt === undefined
+          ? (ageSeconds(this.startedAt, now) ?? 0)
+          : Math.max(0, (readyAt - this.startedAt) / 1000),
+      refreshAgeSeconds: ageSeconds(this.lastRefreshAt, now),
+      backfillAgeSeconds: ageSeconds(this.lastBackfillAt, now),
+      refreshSuccessCount: this.refreshSuccess,
+      refreshErrorCount: this.refreshError,
+      backfillErrorCount: this.backfillError,
+    };
   }
 
   peers(): PeerView[] {

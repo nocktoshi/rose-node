@@ -66,6 +66,7 @@ export type SyncFetcher = ((
 export interface SyncOptions {
   readonly signal?: AbortSignal;
   readonly onBlock?: (page: Page) => void;
+  readonly onError?: () => void;
   readonly onPlan?: (plan: SyncPlan) => void;
   readonly rangeLen?: number;
   readonly concurrency?: number;
@@ -592,6 +593,7 @@ const runPipeline = async (
         if (aborted(options.signal) || abortedError(err)) return;
         const message = err instanceof Error ? err.message : String(err);
         stopped = `fetch failed at #${chunk.start}: ${message}`;
+        options.onError?.();
       })
       .finally(() => {
         flying.delete(key);
@@ -640,6 +642,7 @@ const runPipeline = async (
         log.debug(
           `sync commit #${lowestReady.chunk.start} failed: ${result.error}`,
         );
+        options.onError?.();
         return {stored, stopped: result.error};
       }
       stored += result.stored;
