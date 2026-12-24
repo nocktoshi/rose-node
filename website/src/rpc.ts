@@ -1,5 +1,7 @@
 export const RPC_URL = 'https://rpc.nockchain.net';
 export const RPC_HOST = 'rpc.nockchain.net:443';
+export const ROSE_NODE_IMAGE =
+  'https://github.com/nocktoshi/rose-node/pkgs/container/rose-node';
 
 const localHost =
   typeof window !== 'undefined' &&

@@ -27,8 +27,12 @@
 }
 
 .App-header .rpc-banner {
-  margin-top: 1rem;
+  margin-top: 0.75rem;
   font-size: 1rem;
+}
+
+.App-header .rpc-banner a {
+  word-break: break-all;
 }
 
 .App-header a {
@@ -46,6 +50,7 @@
   padding: 0;
   margin: 0;
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   box-shadow: 0 1px 3px rgba(0,0,0,0.1);
 }
@@ -58,6 +63,15 @@
   font-weight: 500;
   border-bottom: 3px solid transparent;
   transition: all 0.3s ease;
+  white-space: nowrap;
+}
+
+@media (max-width: 800px) {
+  .nav-link {
+    padding: 0.85rem 0.9rem;
+    flex: 1 1 auto;
+    text-align: center;
+  }
 }
 
 .nav-link:hover {
@@ -89,6 +103,15 @@
   padding: 0.2rem 0.5rem;
   border-radius: 3px;
   font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+}
+
+.App-footer p + p {
+  margin: 0.5rem 0 0;
+}
+
+.App-footer a {
+  color: #fff;
+  word-break: break-all;
 }
 
 /* Service Components */
@@ -218,6 +241,11 @@
 
 .data-table tr:hover {
   background: #f8f9fa;
+}
+
+.peer-table-wrap {
+  overflow-x: auto;
+  margin-top: 1.5rem;
 }
 
 /* Metrics Dashboard */

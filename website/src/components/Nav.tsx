@@ -5,17 +5,24 @@ const Nav: React.FC = () => {
   const location = useLocation();
 
   const getActiveService = (pathname: string) => {
-    if (pathname === '/' || pathname === '/wallet') return 'wallet';
+    if (pathname === '/' || pathname === '/rpc') return 'rpc';
+    if (pathname === '/wallet') return 'wallet';
     if (pathname === '/blocks') return 'blocks';
     if (pathname === '/metrics') return 'metrics';
-    if (pathname === '/rpc') return 'rpc';
-    return 'wallet';
+    if (pathname === '/peers') return 'peers';
+    return 'rpc';
   };
 
   const activeService = getActiveService(location.pathname);
 
   return (
     <nav className="service-nav">
+      <Link
+        to="/"
+        className={`nav-link ${activeService === 'rpc' ? 'active' : ''}`}
+      >
+        gRPC Examples
+      </Link>
       <Link
         to="/wallet"
         className={`nav-link ${activeService === 'wallet' ? 'active' : ''}`}
@@ -35,10 +42,10 @@ const Nav: React.FC = () => {
         Metrics
       </Link>
       <Link
-        to="/rpc"
-        className={`nav-link ${activeService === 'rpc' ? 'active' : ''}`}
+        to="/peers"
+        className={`nav-link ${activeService === 'peers' ? 'active' : ''}`}
       >
-        gRPC Examples
+        Peer Stats
       </Link>
     </nav>
   );

@@ -11,7 +11,7 @@
     "generate:proto": "bash scripts/generate-proto.sh"
   },
   "dependencies": {
-    "google-protobuf": "3.21.4",
+    "google-protobuf": "4.0.3",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "react-router-dom": "7.18.8"
@@ -21,6 +21,7 @@
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "5.2.0",
+    "protoc-gen-js": "4.0.3",
     "typescript": "6.0.3",
     "vite": "8.4.4"
   }

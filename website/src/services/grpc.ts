@@ -359,4 +359,14 @@ export class NockchainGrpcService {
       nockchain_pb.GetExplorerMetricsResponse,
     );
   }
+
+  static async getPeerStats(): Promise<any> {
+    const protoRequest = new nockchain_pb.GetPeerStatsRequest();
+
+    return NockchainGrpcService.makeUnaryCall(
+      BASE_URL + '/nockchain.public.v2.NockchainMetricsService/GetPeerStats',
+      protoRequest,
+      nockchain_pb.GetPeerStatsResponse,
+    );
+  }
 }

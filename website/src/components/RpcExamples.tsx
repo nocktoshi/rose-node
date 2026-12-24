@@ -1,6 +1,6 @@
 import React from 'react';
 import CopyBlock from './CopyBlock';
-import {RPC_HOST, RPC_URL} from '../rpc';
+import {RPC_HOST, RPC_URL, ROSE_NODE_IMAGE} from '../rpc';
 
 const SAMPLE_PUBKEY =
   '8TznE6kxtCYhEC12vQVCygoA9aaDxU2mY9TkGhWQf4HgP46pbQUyTBL';
@@ -99,6 +99,10 @@ const RpcExamples: React.FC = () => {
           below and paste it into a terminal with{' '}
           <a href="https://github.com/fullstorydev/grpcurl">grpcurl</a>{' '}
           installed.
+        </p>
+        <p className="rpc-note">
+          Run your own RPC with{' '}
+          <a href={ROSE_NODE_IMAGE}>{ROSE_NODE_IMAGE}</a>.
         </p>
       </div>
 

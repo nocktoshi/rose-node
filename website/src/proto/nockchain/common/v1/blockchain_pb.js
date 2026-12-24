@@ -13,13 +13,7 @@
 
 var jspb = require('google-protobuf');
 var goog = jspb;
-var global =
-    (typeof globalThis !== 'undefined' && globalThis) ||
-    (typeof window !== 'undefined' && window) ||
-    (typeof global !== 'undefined' && global) ||
-    (typeof self !== 'undefined' && self) ||
-    (function () { return this; }).call(null) ||
-    Function('return this')();
+var global = globalThis;
 
 var nockchain_common_v1_primitives_pb = require('../../../nockchain/common/v1/primitives_pb.js');
 goog.object.extend(proto, nockchain_common_v1_primitives_pb);
@@ -522,7 +516,7 @@ page: (f = msg.getPage()) && nockchain_common_v1_pagination_pb.PageResponse.toOb
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.WalletBalanceData}
  */
 proto.nockchain.common.v1.WalletBalanceData.deserializeBinary = function(bytes) {
@@ -825,7 +819,7 @@ note: (f = msg.getNote()) && proto.nockchain.common.v1.Note.toObject(includeInst
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.BalanceEntry}
  */
 proto.nockchain.common.v1.BalanceEntry.deserializeBinary = function(bytes) {
@@ -1037,7 +1031,7 @@ id: (f = msg.getId()) && nockchain_common_v1_primitives_pb.Hash.toObject(include
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.RawTransaction}
  */
 proto.nockchain.common.v1.RawTransaction.deserializeBinary = function(bytes) {
@@ -1340,7 +1334,7 @@ input: (f = msg.getInput()) && proto.nockchain.common.v1.Input.toObject(includeI
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.NamedInput}
  */
 proto.nockchain.common.v1.NamedInput.deserializeBinary = function(bytes) {
@@ -1542,7 +1536,7 @@ spend: (f = msg.getSpend()) && proto.nockchain.common.v1.Spend.toObject(includeI
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Input}
  */
 proto.nockchain.common.v1.Input.deserializeBinary = function(bytes) {
@@ -1753,7 +1747,7 @@ minerFeeNicks: (f = msg.getMinerFeeNicks()) && nockchain_common_v1_primitives_pb
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Spend}
  */
 proto.nockchain.common.v1.Spend.deserializeBinary = function(bytes) {
@@ -2009,7 +2003,7 @@ parentHash: (f = msg.getParentHash()) && nockchain_common_v1_primitives_pb.Hash.
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Seed}
  */
 proto.nockchain.common.v1.Seed.deserializeBinary = function(bytes) {
@@ -2360,7 +2354,7 @@ source: (f = msg.getSource()) && proto.nockchain.common.v1.Source.toObject(inclu
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.OutputSource}
  */
 proto.nockchain.common.v1.OutputSource.deserializeBinary = function(bytes) {
@@ -2512,7 +2506,7 @@ coinbase: jspb.Message.getBooleanFieldWithDefault(msg, 2, false)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Source}
  */
 proto.nockchain.common.v1.Source.deserializeBinary = function(bytes) {
@@ -2723,7 +2717,7 @@ neither: (f = msg.getNeither()) && proto.nockchain.common.v1.TimeLockRangeNeithe
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.TimeLockIntent}
  */
 proto.nockchain.common.v1.TimeLockIntent.deserializeBinary = function(bytes) {
@@ -3024,7 +3018,7 @@ proto.nockchain.common.v1.TimeLockRangeNeither.toObject = function(includeInstan
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.TimeLockRangeNeither}
  */
 proto.nockchain.common.v1.TimeLockRangeNeither.deserializeBinary = function(bytes) {
@@ -3126,7 +3120,7 @@ relative: (f = msg.getRelative()) && proto.nockchain.common.v1.TimeLockRangeRela
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.TimeLockRangeAbsoluteAndRelative}
  */
 proto.nockchain.common.v1.TimeLockRangeAbsoluteAndRelative.deserializeBinary = function(bytes) {
@@ -3328,7 +3322,7 @@ max: (f = msg.getMax()) && nockchain_common_v1_primitives_pb.BlockHeight.toObjec
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.TimeLockRangeAbsolute}
  */
 proto.nockchain.common.v1.TimeLockRangeAbsolute.deserializeBinary = function(bytes) {
@@ -3530,7 +3524,7 @@ max: (f = msg.getMax()) && nockchain_common_v1_primitives_pb.BlockHeightDelta.to
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.TimeLockRangeRelative}
  */
 proto.nockchain.common.v1.TimeLockRangeRelative.deserializeBinary = function(bytes) {
@@ -3740,7 +3734,7 @@ schnorrPubkeysList: jspb.Message.toObjectList(msg.getSchnorrPubkeysList(),
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Lock}
  */
 proto.nockchain.common.v1.Lock.deserializeBinary = function(bytes) {
@@ -3922,7 +3916,7 @@ last: (f = msg.getLast()) && nockchain_common_v1_primitives_pb.Hash.toObject(inc
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Name}
  */
 proto.nockchain.common.v1.Name.deserializeBinary = function(bytes) {
@@ -4129,7 +4123,7 @@ version: (f = msg.getVersion()) && nockchain_common_v1_primitives_pb.NoteVersion
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Note}
  */
 proto.nockchain.common.v1.Note.deserializeBinary = function(bytes) {
@@ -4588,7 +4582,7 @@ entriesList: jspb.Message.toObjectList(msg.getEntriesList(),
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Signature}
  */
 proto.nockchain.common.v1.Signature.deserializeBinary = function(bytes) {
@@ -4741,7 +4735,7 @@ signature: (f = msg.getSignature()) && proto.nockchain.common.v1.SchnorrSignatur
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.SignatureEntry}
  */
 proto.nockchain.common.v1.SignatureEntry.deserializeBinary = function(bytes) {
@@ -4943,7 +4937,7 @@ sig: (f = msg.getSig()) && nockchain_common_v1_primitives_pb.EightBelt.toObject(
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.SchnorrSignature}
  */
 proto.nockchain.common.v1.SchnorrSignature.deserializeBinary = function(bytes) {

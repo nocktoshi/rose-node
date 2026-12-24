@@ -13,13 +13,7 @@
 
 var jspb = require('google-protobuf');
 var goog = jspb;
-var global =
-    (typeof globalThis !== 'undefined' && globalThis) ||
-    (typeof window !== 'undefined' && window) ||
-    (typeof global !== 'undefined' && global) ||
-    (typeof self !== 'undefined' && self) ||
-    (function () { return this; }).call(null) ||
-    Function('return this')();
+var global = globalThis;
 
 goog.exportSymbol('proto.nockchain.common.v1.Acknowledged', null, global);
 goog.exportSymbol('proto.nockchain.common.v1.Base58Hash', null, global);
@@ -422,7 +416,7 @@ details: (f = jspb.Message.getField(msg, 3)) == null ? undefined : f
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.ErrorStatus}
  */
 proto.nockchain.common.v1.ErrorStatus.deserializeBinary = function(bytes) {
@@ -451,11 +445,11 @@ proto.nockchain.common.v1.ErrorStatus.deserializeBinaryFromReader = function(msg
       msg.setCode(value);
       break;
     case 2:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setMessage(value);
       break;
     case 3:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setDetails(value);
       break;
     default:
@@ -628,7 +622,7 @@ proto.nockchain.common.v1.Acknowledged.toObject = function(includeInstance, msg)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Acknowledged}
  */
 proto.nockchain.common.v1.Acknowledged.deserializeBinary = function(bytes) {
@@ -739,7 +733,7 @@ tagsList: jspb.Message.toObjectList(msg.getTagsList(),
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Wire}
  */
 proto.nockchain.common.v1.Wire.deserializeBinary = function(bytes) {
@@ -764,7 +758,7 @@ proto.nockchain.common.v1.Wire.deserializeBinaryFromReader = function(msg, reade
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setSource(value);
       break;
     case 2:
@@ -976,7 +970,7 @@ number: (f = jspb.Message.getField(msg, 2)) == null ? undefined : f
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.WireTag}
  */
 proto.nockchain.common.v1.WireTag.deserializeBinary = function(bytes) {
@@ -1001,7 +995,7 @@ proto.nockchain.common.v1.WireTag.deserializeBinaryFromReader = function(msg, re
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setText(value);
       break;
     case 2:
@@ -1171,7 +1165,7 @@ value: jspb.Message.getFieldWithDefault(msg, 1, 0)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.NoteVersion}
  */
 proto.nockchain.common.v1.NoteVersion.deserializeBinary = function(bytes) {
@@ -1301,7 +1295,7 @@ value: jspb.Message.getFieldWithDefault(msg, 1, 0)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.BlockHeight}
  */
 proto.nockchain.common.v1.BlockHeight.deserializeBinary = function(bytes) {
@@ -1431,7 +1425,7 @@ value: jspb.Message.getFieldWithDefault(msg, 1, 0)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.BlockHeightDelta}
  */
 proto.nockchain.common.v1.BlockHeightDelta.deserializeBinary = function(bytes) {
@@ -1561,7 +1555,7 @@ value: jspb.Message.getFieldWithDefault(msg, 1, 0)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Nicks}
  */
 proto.nockchain.common.v1.Nicks.deserializeBinary = function(bytes) {
@@ -1698,7 +1692,7 @@ belt8: (f = msg.getBelt8()) && proto.nockchain.common.v1.Belt.toObject(includeIn
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.EightBelt}
  */
 proto.nockchain.common.v1.EightBelt.deserializeBinary = function(bytes) {
@@ -2203,7 +2197,7 @@ belt5: (f = msg.getBelt5()) && proto.nockchain.common.v1.Belt.toObject(includeIn
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Hash}
  */
 proto.nockchain.common.v1.Hash.deserializeBinary = function(bytes) {
@@ -2554,7 +2548,7 @@ hash: jspb.Message.getFieldWithDefault(msg, 1, "")
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Base58Hash}
  */
 proto.nockchain.common.v1.Base58Hash.deserializeBinary = function(bytes) {
@@ -2579,7 +2573,7 @@ proto.nockchain.common.v1.Base58Hash.deserializeBinaryFromReader = function(msg,
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setHash(value);
       break;
     default:
@@ -2684,7 +2678,7 @@ key: jspb.Message.getFieldWithDefault(msg, 1, "")
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Base58Pubkey}
  */
 proto.nockchain.common.v1.Base58Pubkey.deserializeBinary = function(bytes) {
@@ -2709,7 +2703,7 @@ proto.nockchain.common.v1.Base58Pubkey.deserializeBinaryFromReader = function(ms
     var field = reader.getFieldNumber();
     switch (field) {
     case 1:
-      var value = /** @type {string} */ (reader.readString());
+      var value = /** @type {string} */ (reader.readStringRequireUtf8());
       msg.setKey(value);
       break;
     default:
@@ -2814,7 +2808,7 @@ value: (f = msg.getValue()) && proto.nockchain.common.v1.CheetahPoint.toObject(i
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.SchnorrPubkey}
  */
 proto.nockchain.common.v1.SchnorrPubkey.deserializeBinary = function(bytes) {
@@ -2967,7 +2961,7 @@ inf: jspb.Message.getBooleanFieldWithDefault(msg, 3, false)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.CheetahPoint}
  */
 proto.nockchain.common.v1.CheetahPoint.deserializeBinary = function(bytes) {
@@ -3202,7 +3196,7 @@ belt6: (f = msg.getBelt6()) && proto.nockchain.common.v1.Belt.toObject(includeIn
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.SixBelt}
  */
 proto.nockchain.common.v1.SixBelt.deserializeBinary = function(bytes) {
@@ -3603,7 +3597,7 @@ value: jspb.Message.getFieldWithDefault(msg, 1, 0)
 
 /**
  * Deserializes binary data (in protobuf wire format).
- * @param {jspb.ByteSource} bytes The bytes to deserialize.
+ * @param {jspb.binary.bytesource.ByteSource} bytes The bytes to deserialize.
  * @return {!proto.nockchain.common.v1.Belt}
  */
 proto.nockchain.common.v1.Belt.deserializeBinary = function(bytes) {
