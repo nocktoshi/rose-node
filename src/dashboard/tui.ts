@@ -57,8 +57,8 @@ export const renderTui = (
   };
   const lines: string[] = [];
   const state =
-    metrics.tipHeight === null ? 'waiting' : synced ? 'synced' : 'syncing';
-  lines.push(clip(`rose-node  ${state}  ${now.toLocaleTimeString()}`, width));
+    metrics.tipHeight === null ? 'waiting' : synced ? '🟢 synced' : '⏳ syncing';
+  lines.push(clip(`🌹 🌹 🌹 rose-node  ${state}  ${now.toLocaleTimeString()} 🌹 🌹 🌹`, width));
   lines.push(clip(''.padEnd(width, '-'), width));
   const tip =
     metrics.tipHeight === null ? 'none' : formatTip(metrics.tipHeight);
