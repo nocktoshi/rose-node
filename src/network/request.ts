@@ -134,10 +134,12 @@ export const sendBatchItems = async (
   items: readonly BatchItem[],
   timeoutMs = 12_000,
   signal?: AbortSignal,
+  onSent?: () => void,
 ): Promise<NockchainResponse> => {
   const {pow, nonce} = await solvePow(n =>
     buildBatchChallenge(n, node.peerId, peerId, items),
   );
+  onSent?.();
   reqResStats.gen2Sent += 1;
   const peer = shortId(peerId.toString());
   log.debug(

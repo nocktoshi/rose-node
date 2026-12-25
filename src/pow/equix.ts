@@ -10,7 +10,6 @@
  */
 
 import {createRequire} from 'node:module';
-import {availableParallelism} from 'node:os';
 import {Worker} from 'node:worker_threads';
 import {log} from '../log.js';
 
@@ -41,7 +40,8 @@ interface PoolWorker {
 const require = createRequire(import.meta.url);
 const equix = require('../../equix-wasm/pkg/equix_wasm.js') as EquixModule;
 
-const POOL_SIZE = Math.max(1, Math.min(4, availableParallelism() - 1));
+/** One solver thread keeps EquiX off the event loop without oversubscribing CPU. */
+const POOL_SIZE = 1;
 
 const workers: PoolWorker[] = [];
 const waiting: PendingSolve[] = [];

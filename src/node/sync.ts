@@ -158,6 +158,7 @@ const fetchFromPeer = async (
   len: number,
   signal?: AbortSignal,
   timeoutMs = len === 1 ? SINGLE_TIMEOUT_MS : RANGE_TIMEOUT_MS,
+  onSent?: () => void,
 ): Promise<FetchedBlock[]> => {
   const message =
     len === 1
@@ -169,6 +170,7 @@ const fetchFromPeer = async (
     [{itemId: 0, message}],
     timeoutMs,
     signal,
+    onSent,
   );
   if (response.kind !== 'BatchResult') {
     throw new Error(`expected BatchResult, got ${response.kind}`);
@@ -309,6 +311,7 @@ export const peerRangeFetcher = (
     start: bigint,
     len: number,
     reqSignal?: AbortSignal,
+    onSent?: () => void,
   ): Promise<FetchedBlock[]> => {
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
@@ -336,6 +339,7 @@ export const peerRangeFetcher = (
           len,
           reqSignal,
           timeoutMs,
+          onSent,
         );
         successes.set(key, (successes.get(key) ?? 0) + 1);
         coolUntil.delete(key);
@@ -411,7 +415,17 @@ export const peerRangeFetcher = (
     const rangeSignal = mergeSignals(signal, rangeAc.signal);
     const singleSignal = mergeSignals(signal, singleAc.signal);
 
-    const rangeP = fetchAcrossPeers(start, len, rangeSignal).then(
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveHedge: ((value: 'hedge') => void) | undefined;
+    const hedgeWait = new Promise<'hedge'>(resolve => {
+      resolveHedge = resolve;
+    });
+    const armHedge = (): void => {
+      if (hedgeTimer !== undefined) return;
+      hedgeTimer = setTimeout(() => resolveHedge?.('hedge'), RANGE_HEDGE_MS);
+    };
+
+    const rangeP = fetchAcrossPeers(start, len, rangeSignal, armHedge).then(
       blocks => {
         rangeOks += 1;
         rangeFails = Math.max(0, rangeFails - 1);
@@ -423,11 +437,6 @@ export const peerRangeFetcher = (
       },
     );
     void rangeP.catch(() => undefined);
-
-    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-    const hedgeWait = new Promise<'hedge'>(resolve => {
-      hedgeTimer = setTimeout(() => resolve('hedge'), RANGE_HEDGE_MS);
-    });
 
     try {
       const first = await Promise.race([
