@@ -39,9 +39,11 @@ interface PoolWorker {
   readonly worker: Worker;
   busy: boolean;
   jobId: number | undefined;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 const POOL_SIZE = 4;
+const JOB_TIMEOUT_MS = 30_000;
 
 const workers: PoolWorker[] = [];
 const waiting: PendingParse[] = [];
@@ -71,8 +73,16 @@ const processLocal = async (
   return processed;
 };
 
+const clearJobTimer = (slot: PoolWorker): void => {
+  if (slot.timer === undefined) return;
+  clearTimeout(slot.timer);
+  slot.timer = undefined;
+};
+
 const failWorker = (slot: PoolWorker, err: Error): void => {
+  if (!workers.includes(slot) && slot.jobId === undefined) return;
   slot.busy = false;
+  clearJobTimer(slot);
   const index = workers.indexOf(slot);
   if (index >= 0) workers.splice(index, 1);
   if (slot.jobId !== undefined) {
@@ -81,6 +91,7 @@ const failWorker = (slot: PoolWorker, err: Error): void => {
     slot.jobId = undefined;
     pending?.reject(err);
   }
+  void slot.worker.terminate();
   pump();
 };
 
@@ -90,6 +101,7 @@ const attach = (slot: PoolWorker): void => {
     inflight.delete(reply.id);
     slot.busy = false;
     slot.jobId = undefined;
+    clearJobTimer(slot);
     if (!pending) {
       pump();
       return;
@@ -107,9 +119,7 @@ const attach = (slot: PoolWorker): void => {
     failWorker(slot, err instanceof Error ? err : new Error(String(err)));
   });
   slot.worker.on('exit', code => {
-    if (code !== 0) {
-      failWorker(slot, new Error(`parse worker exited with code ${code}`));
-    }
+    failWorker(slot, new Error(`parse worker exited with code ${code}`));
   });
 };
 
@@ -118,6 +128,7 @@ const spawnWorker = (): PoolWorker => {
     worker: new Worker(workerUrl()),
     busy: false,
     jobId: undefined,
+    timer: undefined,
   };
   slot.worker.unref();
   attach(slot);
@@ -136,6 +147,12 @@ const pump = (): void => {
     slot.busy = true;
     slot.jobId = id;
     inflight.set(id, job);
+    slot.timer = setTimeout(() => {
+      failWorker(
+        slot,
+        new Error(`parse worker timed out after ${JOB_TIMEOUT_MS}ms`),
+      );
+    }, JOB_TIMEOUT_MS);
     slot.worker.postMessage({
       id,
       blocks: job.blocks.map(block => ({body: block.body, txs: block.txs})),

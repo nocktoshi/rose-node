@@ -287,8 +287,6 @@ export const peerRangeFetcher = (
   signal?: AbortSignal,
 ): SyncFetcher => {
   let cursor = 0;
-  let rangeFails = 0;
-  let rangeOks = 0;
   const inflight = new Map<string, number>();
   const coolUntil = new Map<string, number>();
   const successes = new Map<string, number>();
@@ -355,8 +353,6 @@ export const peerRangeFetcher = (
     coolUntil.set(key, Date.now() + ms);
     log.debug(`peer ${peerTag} cooling down after ${reason}`);
   };
-
-  const preferSingles = (): boolean => rangeFails >= 4 && rangeFails > rangeOks;
 
   const orderedPeers = (peers: readonly PeerId[]): PeerId[] => {
     const now = Date.now();
@@ -541,10 +537,7 @@ export const peerRangeFetcher = (
 
   const fetch: SyncFetcher = async (start, len, onBlock) => {
     throwIfAborted(signal);
-    if (len === 1 || preferSingles()) {
-      if (preferSingles() && len > 1) {
-        log.debug(`using singles for #${start}+${len}`);
-      }
+    if (len === 1) {
       return fetchSingles(start, len, signal, onBlock);
     }
 
@@ -583,29 +576,7 @@ export const peerRangeFetcher = (
       check();
     };
 
-    const rangeP = fetchAcrossPeers(
-      start,
-      len,
-      rangeSignal,
-      armHedge,
-      onBlock,
-    ).then(
-      blocks => {
-        rangeOks += 1;
-        rangeFails = Math.max(0, rangeFails - 1);
-        return blocks;
-      },
-      err => {
-        if (
-          !hedgedAway(err) &&
-          !signal?.aborted &&
-          !errorText(err).includes('NotFound')
-        ) {
-          rangeFails += 1;
-        }
-        throw err;
-      },
-    );
+    const rangeP = fetchAcrossPeers(start, len, rangeSignal, armHedge, onBlock);
     void rangeP.catch(() => undefined);
 
     try {
@@ -641,7 +612,7 @@ export const peerRangeFetcher = (
     }
   };
 
-  fetch.preferredLen = () => (preferSingles() ? 1 : MAX_RANGE);
+  fetch.preferredLen = () => MAX_RANGE;
   fetch.noteCommitAt = height => {
     commitAt = height;
   };
@@ -773,6 +744,7 @@ const runPipeline = async (
   let stopped = 'caught up';
   let commitAt = pending[0]?.start ?? 0n;
   let commitError: string | null = null;
+  let lastWaitLog = 0;
   let draining: Promise<void> = Promise.resolve();
   let wake: (() => void) | undefined;
   let pulsed = Promise.resolve();
@@ -963,6 +935,13 @@ const runPipeline = async (
     pumpProcess();
     await drainCommits();
     if (commitError) return {stored, stopped: commitError};
+    if (!have.has(commitAt.toString()) && Date.now() - lastWaitLog >= 2_000) {
+      lastWaitLog = Date.now();
+      log.debug(
+        `sync waiting #${commitAt} raw=${raw.size} decoding=${decoding.size} ` +
+          `ready=${have.size} inflight=${inflight.size}`,
+      );
+    }
 
     if (plan.range && commitAt > plan.range.end) break;
     if (
