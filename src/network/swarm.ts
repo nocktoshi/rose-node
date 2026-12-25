@@ -23,6 +23,9 @@ import {
 
 /** Prefix `keep-alive` tells libp2p's reconnect queue to redial on disconnect. */
 const KEEP_ALIVE_TAG = 'keep-alive-nockchain';
+const KEEP_ALIVE_AFTER_MS = 10_000;
+const RECONNECT_BACKOFF_MS = 15_000;
+const FLAP_MS = 2_000;
 
 export interface SwarmOptions {
   /** Explicit Ed25519 private key; takes precedence over `identityPath`. */
@@ -68,33 +71,81 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       opts.listen ?? [DEFAULT_QUIC_LISTEN]
     ).join(', ')}`,
   );
+  const openedAt = new Map<string, number>();
+  const disconnectedAt = new Map<string, number>();
+  const dialing = new Set<string>();
+  const keepAliveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const dialPeer = (
+    peerId: {toString(): string},
+    target: Parameters<typeof node.dial>[0],
+  ): void => {
+    const key = peerId.toString();
+    if (node.getConnections(peerId as never).length > 0) return;
+    if (dialing.has(key)) return;
+    const lastDrop = disconnectedAt.get(key) ?? 0;
+    if (Date.now() - lastDrop < RECONNECT_BACKOFF_MS) return;
+    dialing.add(key);
+    void node
+      .dial(target)
+      .catch(err => {
+        log.debug(`dial failed ${shortId(key)}: ${String(err)}`);
+      })
+      .finally(() => {
+        dialing.delete(key);
+      });
+  };
+
   node.addEventListener('peer:connect', event => {
     const peerId = event.detail;
-    log.debug(`peer connect ${shortId(peerId.toString())}`);
-    // js-libp2p only auto-redials peers tagged keep-alive.
-    void node.peerStore
-      .merge(peerId, {
-        tags: {[KEEP_ALIVE_TAG]: {value: 50}},
-      })
-      .catch(err => {
-        log.debug(
-          `keep-alive tag failed ${shortId(peerId.toString())}: ${String(err)}`,
-        );
-      });
+    const key = peerId.toString();
+    openedAt.set(key, Date.now());
+    log.debug(`peer connect ${shortId(key)}`);
+    const existing = keepAliveTimers.get(key);
+    if (existing) clearTimeout(existing);
+    // Tag keep-alive only after the connection has stayed up. A peer that
+    // drops immediately must not enter libp2p's reconnect loop.
+    keepAliveTimers.set(
+      key,
+      setTimeout(() => {
+        keepAliveTimers.delete(key);
+        if (node.getConnections(peerId).length === 0) return;
+        void node.peerStore
+          .merge(peerId, {
+            tags: {[KEEP_ALIVE_TAG]: {value: 50}},
+          })
+          .catch(err => {
+            log.debug(
+              `keep-alive tag failed ${shortId(key)}: ${String(err)}`,
+            );
+          });
+      }, KEEP_ALIVE_AFTER_MS),
+    );
   });
   node.addEventListener('peer:disconnect', event => {
-    log.debug(`peer disconnect ${shortId(event.detail.toString())}`);
+    const peerId = event.detail;
+    const key = peerId.toString();
+    const lived = Date.now() - (openedAt.get(key) ?? Date.now());
+    disconnectedAt.set(key, Date.now());
+    log.debug(`peer disconnect ${shortId(key)}`);
+    const timer = keepAliveTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      keepAliveTimers.delete(key);
+    }
+    if (lived < FLAP_MS) {
+      void node.peerStore
+        .merge(peerId, {
+          tags: {[KEEP_ALIVE_TAG]: undefined},
+        })
+        .catch(() => undefined);
+    }
   });
   // Discovery only records peers; the application still has to dial them.
   node.addEventListener('peer:discovery', event => {
     const peer = event.detail;
-    if (node.getConnections(peer.id).length > 0) return;
     const target = peer.multiaddrs.length > 0 ? peer.multiaddrs : peer.id;
-    void node.dial(target).catch(err => {
-      log.debug(
-        `discovery dial failed ${shortId(peer.id.toString())}: ${String(err)}`,
-      );
-    });
+    dialPeer(peer.id, target);
   });
 
   return node;

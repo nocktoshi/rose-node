@@ -25,6 +25,7 @@ interface SolveReply {
 
 interface PendingSolve {
   readonly challenge: Uint8Array;
+  readonly queuedAt: number;
   readonly resolve: (solution: Uint8Array | undefined) => void;
   readonly reject: (err: Error) => void;
 }
@@ -114,6 +115,10 @@ const pump = (): void => {
     slot.busy = true;
     slot.jobId = id;
     inflight.set(id, job);
+    const waitMs = Date.now() - job.queuedAt;
+    if (waitMs >= 500) {
+      log.debug(`equix queue wait ${waitMs}ms depth=${waiting.length}`);
+    }
     slot.worker.postMessage({id, challenge: job.challenge});
   }
 };
@@ -122,7 +127,7 @@ const solveChallenge = (
   challenge: Uint8Array,
 ): Promise<Uint8Array | undefined> =>
   new Promise((resolve, reject) => {
-    waiting.push({challenge, resolve, reject});
+    waiting.push({challenge, queuedAt: Date.now(), resolve, reject});
     pump();
   });
 

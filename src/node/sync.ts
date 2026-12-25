@@ -36,6 +36,8 @@ const UNPROVEN_SINGLE_TIMEOUT_MS = 5_000;
 const SINGLE_CONCURRENCY = 6;
 const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 2;
+const MAX_PEER_ATTEMPTS = 3;
+const MAX_OUTBOUND_FETCHES = 2;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
 const HEDGE_ABORT = new Error('hedged');
@@ -286,7 +288,7 @@ export const peerRangeFetcher = (
     log.debug(`peer ${peerTag} cooling down after ${reason}`);
   };
 
-  const preferSingles = (): boolean => rangeFails >= 2 && rangeFails > rangeOks;
+  const preferSingles = (): boolean => rangeFails >= 4 && rangeFails > rangeOks;
 
   const orderedPeers = (peers: readonly PeerId[]): PeerId[] => {
     const now = Date.now();
@@ -316,7 +318,7 @@ export const peerRangeFetcher = (
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
     let lastError: unknown;
-    for (const peer of orderedPeers(peers)) {
+    for (const peer of orderedPeers(peers).slice(0, MAX_PEER_ATTEMPTS)) {
       throwIfAborted(reqSignal);
       const key = peerKey(peer);
       const peerTag = shortId(key);
@@ -432,7 +434,13 @@ export const peerRangeFetcher = (
         return blocks;
       },
       err => {
-        if (!hedgedAway(err) && !signal?.aborted) rangeFails += 1;
+        if (
+          !hedgedAway(err) &&
+          !signal?.aborted &&
+          !errorText(err).includes('NotFound')
+        ) {
+          rangeFails += 1;
+        }
         throw err;
       },
     );
