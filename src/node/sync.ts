@@ -137,7 +137,6 @@ const blocksFromEnvelope = async (
         block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
       );
       blocks.push(fetched);
-      onBlock?.(fetched);
       await yieldLoop();
     }
     return blocks;
@@ -611,9 +610,11 @@ const commitChunk = async (
     if (block.txs.length > 0) store.putTxs(block.txs);
     indexPageTransactions(store, block.page);
     onBlock?.(block.page);
-    await new Promise<void>(resolve => {
-      setImmediate(resolve);
-    });
+    if (block.page.height % 8n === 7n) {
+      await new Promise<void>(resolve => {
+        setImmediate(resolve);
+      });
+    }
   }
   const last = ordered[ordered.length - 1]!;
   store.setTip({
@@ -754,7 +755,9 @@ const runPipeline = async (
     // Prefetch only on a completed 32-block boundary. While the frontier
     // window is still filling, 3.7MB lookahead parses stall commits.
     const launchLimit =
-      stored > 0 && commitAt % BigInt(rangeLen) === 0n ? concurrency : 1;
+      stored > 0 && commitAt % BigInt(rangeLen) === 0n
+        ? Math.min(concurrency, 2)
+        : 1;
     while (pending.length > 0 && inflight.size < launchLimit) {
       const next = pending.shift();
       if (!next) break;
