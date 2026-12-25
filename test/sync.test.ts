@@ -300,6 +300,33 @@ describe('syncOnce', () => {
     expect(res.stopped).toBe('aborted');
   });
 
+  it('commits height 0 as soon as it arrives, before the rest of the range', async () => {
+    let releaseRest: (() => void) | undefined;
+    const rest = new Promise<void>(resolve => {
+      releaseRest = resolve;
+    });
+    const fetch: SyncFetcher = async (start, len, onBlock) => {
+      const blocks = await chainFetcher()(start, len);
+      if (start === 0n && blocks[0]) {
+        onBlock?.(blocks[0]);
+        await rest;
+      }
+      return blocks;
+    };
+    const running = syncOnce(store, fetch, {
+      concurrency: 1,
+      rangeLen: 4,
+      ...target5,
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(store.getCanonicalId(0n)).toBe(id(0n));
+    expect(store.getTip()?.height).toBe(0n);
+    releaseRest?.();
+    const res = await running;
+    expect(res.stopped).toBe('caught up');
+    expect(planSync(store, 5n).missing).toBe(0);
+  });
+
   it('does not let a failed peer block the others', async () => {
     let calls = 0;
     const fetch: SyncFetcher = async (start, len) => {

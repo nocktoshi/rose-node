@@ -28,16 +28,16 @@ export type {SyncPlan, SyncRange} from './plan.js';
 
 const MAX_RANGE = 32;
 const MIN_RANGE = 1;
-const RANGE_TIMEOUT_MS = 30_000;
+const RANGE_TIMEOUT_MS = 45_000;
 const SINGLE_TIMEOUT_MS = 12_000;
-const RANGE_HEDGE_MS = 8_000;
-const UNPROVEN_RANGE_TIMEOUT_MS = 10_000;
-const UNPROVEN_SINGLE_TIMEOUT_MS = 5_000;
+const RANGE_HEDGE_MS = 20_000;
+const UNPROVEN_RANGE_TIMEOUT_MS = 30_000;
+const UNPROVEN_SINGLE_TIMEOUT_MS = 8_000;
 const SINGLE_CONCURRENCY = 2;
 const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 2;
-const MAX_PEER_ATTEMPTS = 3;
-const MAX_OUTBOUND_FETCHES = 2;
+const MAX_PEER_ATTEMPTS = 8;
+const MAX_OUTBOUND_FETCHES = 4;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
 const HEDGE_ABORT = new Error('hedged');
@@ -61,8 +61,10 @@ export interface SyncChunk {
 export type SyncFetcher = ((
   start: bigint,
   len: number,
+  onBlock?: (block: FetchedBlock) => void,
 ) => Promise<readonly FetchedBlock[]>) & {
   preferredLen?: () => number;
+  noteCommitAt?: (height: bigint) => void;
 };
 
 export interface SyncOptions {
@@ -81,11 +83,6 @@ export interface SyncOptions {
 export interface SyncResult {
   readonly stored: number;
   readonly stopped: string;
-}
-
-interface ChunkResult {
-  readonly chunk: SyncChunk;
-  readonly blocks: readonly FetchedBlock[];
 }
 
 const aborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
@@ -129,31 +126,32 @@ const heardBlock = (
 
 const blocksFromEnvelope = async (
   envelope: ResponseEnvelope | undefined,
+  onBlock?: (block: FetchedBlock) => void,
 ): Promise<FetchedBlock[]> => {
   if (!envelope) return [];
   if (envelope.kind === 'HeardBlockRangeWithTxs' && envelope.rangeBlocks) {
     const blocks: FetchedBlock[] = [];
     for (const block of envelope.rangeBlocks) {
-      blocks.push(
-        heardBlock(
-          block.blockMessage,
-          block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
-        ),
+      const fetched = heardBlock(
+        block.blockMessage,
+        block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
       );
+      blocks.push(fetched);
+      onBlock?.(fetched);
       await yieldLoop();
     }
     return blocks;
   }
   if (envelope.kind === 'HeardBlockWithTxs' || envelope.kind === 'HeardBlock') {
-    return [
-      heardBlock(
-        envelope.message,
-        (envelope.txEnvelopes ?? []).map(tx => ({
-          txId: tx.txId,
-          body: tx.message,
-        })),
-      ),
-    ];
+    const fetched = heardBlock(
+      envelope.message,
+      (envelope.txEnvelopes ?? []).map(tx => ({
+        txId: tx.txId,
+        body: tx.message,
+      })),
+    );
+    onBlock?.(fetched);
+    return [fetched];
   }
   return [];
 };
@@ -166,6 +164,7 @@ const fetchFromPeer = async (
   signal?: AbortSignal,
   timeoutMs = len === 1 ? SINGLE_TIMEOUT_MS : RANGE_TIMEOUT_MS,
   onSent?: () => void,
+  onBlock?: (block: FetchedBlock) => void,
 ): Promise<FetchedBlock[]> => {
   const message =
     len === 1
@@ -187,7 +186,7 @@ const fetchFromPeer = async (
     const reason = item?.error ?? item?.status ?? 'missing';
     throw new Error(`range #${start}+${len} ${reason}`);
   }
-  const blocks = await blocksFromEnvelope(item.envelope);
+  const blocks = await blocksFromEnvelope(item.envelope, onBlock);
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
@@ -279,35 +278,43 @@ export const peerRangeFetcher = (
   const coolUntil = new Map<string, number>();
   const successes = new Map<string, number>();
   let outbound = 0;
+  let commitAt = 0n;
+  const frontierWaiters: (() => void)[] = [];
   const outboundWaiters: (() => void)[] = [];
 
-  const acquireOutbound = async (reqSignal?: AbortSignal): Promise<void> => {
+  const acquireOutbound = async (
+    reqSignal?: AbortSignal,
+    start?: bigint,
+  ): Promise<void> => {
     throwIfAborted(reqSignal);
     if (outbound < MAX_OUTBOUND_FETCHES) {
       outbound += 1;
       return;
     }
+    const frontier =
+      start !== undefined && start < commitAt + BigInt(MAX_RANGE);
     await new Promise<void>((resolve, reject) => {
       const wake = (): void => {
         reqSignal?.removeEventListener('abort', onAbort);
         resolve();
       };
       const onAbort = (): void => {
-        const index = outboundWaiters.indexOf(wake);
-        if (index >= 0) outboundWaiters.splice(index, 1);
+        const queue = frontier ? frontierWaiters : outboundWaiters;
+        const index = queue.indexOf(wake);
+        if (index >= 0) queue.splice(index, 1);
         reject(
           reqSignal?.reason instanceof Error
             ? reqSignal.reason
             : new DOMException('This operation was aborted', 'AbortError'),
         );
       };
-      outboundWaiters.push(wake);
+      (frontier ? frontierWaiters : outboundWaiters).push(wake);
       reqSignal?.addEventListener('abort', onAbort, {once: true});
     });
   };
 
   const releaseOutbound = (): void => {
-    const next = outboundWaiters.shift();
+    const next = frontierWaiters.shift() ?? outboundWaiters.shift();
     if (next) {
       next();
       return;
@@ -355,10 +362,11 @@ export const peerRangeFetcher = (
     len: number,
     reqSignal?: AbortSignal,
     onSent?: () => void,
+    onBlock?: (block: FetchedBlock) => void,
   ): Promise<FetchedBlock[]> => {
     const peers = peersFor();
     if (peers.length === 0) throw new Error('no connected peers');
-    await acquireOutbound(reqSignal);
+    await acquireOutbound(reqSignal, start);
     try {
       let lastError: unknown;
       for (const peer of orderedPeers(peers).slice(0, MAX_PEER_ATTEMPTS)) {
@@ -385,6 +393,7 @@ export const peerRangeFetcher = (
             reqSignal,
             timeoutMs,
             onSent,
+            onBlock,
           );
           successes.set(key, (successes.get(key) ?? 0) + 1);
           coolUntil.delete(key);
@@ -430,6 +439,7 @@ export const peerRangeFetcher = (
     start: bigint,
     len: number,
     reqSignal?: AbortSignal,
+    onBlock?: (block: FetchedBlock) => void,
   ): Promise<FetchedBlock[]> => {
     const out: FetchedBlock[] = new Array(len);
     let next = 0;
@@ -438,7 +448,13 @@ export const peerRangeFetcher = (
         throwIfAborted(reqSignal);
         const i = next;
         next += 1;
-        const blocks = await fetchAcrossPeers(start + BigInt(i), 1, reqSignal);
+        const blocks = await fetchAcrossPeers(
+          start + BigInt(i),
+          1,
+          reqSignal,
+          undefined,
+          onBlock,
+        );
         const block = blocks[0];
         if (!block) throw new Error(`missing #${start + BigInt(i)}`);
         out[i] = block;
@@ -449,13 +465,13 @@ export const peerRangeFetcher = (
     return out;
   };
 
-  const fetch: SyncFetcher = async (start, len) => {
+  const fetch: SyncFetcher = async (start, len, onBlock) => {
     throwIfAborted(signal);
     if (len === 1 || preferSingles()) {
       if (preferSingles() && len > 1) {
         log.debug(`using singles for #${start}+${len}`);
       }
-      return fetchSingles(start, len, signal);
+      return fetchSingles(start, len, signal, onBlock);
     }
 
     const rangeAc = new AbortController();
@@ -473,7 +489,13 @@ export const peerRangeFetcher = (
       hedgeTimer = setTimeout(() => resolveHedge?.('hedge'), RANGE_HEDGE_MS);
     };
 
-    const rangeP = fetchAcrossPeers(start, len, rangeSignal, armHedge).then(
+    const rangeP = fetchAcrossPeers(
+      start,
+      len,
+      rangeSignal,
+      armHedge,
+      onBlock,
+    ).then(
       blocks => {
         rangeOks += 1;
         rangeFails = Math.max(0, rangeFails - 1);
@@ -500,8 +522,16 @@ export const peerRangeFetcher = (
       if (hedgeTimer) clearTimeout(hedgeTimer);
       if (first.kind === 'range') return first.blocks;
 
+      // Hedge only the commit frontier. Later ranges can finish on their own
+      // timeout; flooding singles behind a stuck prefix stalls height 0.
+      if (start !== commitAt) {
+        const blocks = await rangeP;
+        return blocks;
+      }
+
       log.debug(`range #${start}+${len} slow; hedging with singles`);
-      const singlesP = fetchSingles(start, len, singleSignal);
+      rangeAc.abort(HEDGE_ABORT);
+      const singlesP = fetchSingles(start, len, singleSignal, onBlock);
       void singlesP.catch(() => undefined);
       const blocks = await Promise.any([rangeP, singlesP]);
       rangeAc.abort(HEDGE_ABORT);
@@ -513,11 +543,14 @@ export const peerRangeFetcher = (
       singleAc.abort(HEDGE_ABORT);
       if (signal?.aborted || abortedError(err)) throw err;
       log.debug(`range #${start}+${len} failed; falling back to singles`);
-      return fetchSingles(start, len, signal);
+      return fetchSingles(start, len, signal, onBlock);
     }
   };
 
   fetch.preferredLen = () => (preferSingles() ? 1 : MAX_RANGE);
+  fetch.noteCommitAt = height => {
+    commitAt = height;
+  };
   return fetch;
 };
 
@@ -631,21 +664,70 @@ const runPipeline = async (
     pending = limited;
   }
 
-  const ready = new Map<string, ChunkResult>();
+  const have = new Map<string, FetchedBlock>();
   const inflight = new Map<string, Promise<void>>();
   const flying = new Set<string>();
   let stored = 0;
   let stopped = 'caught up';
   let commitAt = pending[0]?.start ?? 0n;
+  let commitError: string | null = null;
+  let draining: Promise<void> = Promise.resolve();
+  let wake: (() => void) | undefined;
+  let pulsed = Promise.resolve();
+
+  const armPulse = (): void => {
+    pulsed = new Promise(resolve => {
+      wake = resolve;
+    });
+  };
+  armPulse();
+
+  const noteBlock = (block: FetchedBlock): void => {
+    have.set(block.page.height.toString(), block);
+    wake?.();
+  };
+
+  const drainCommits = (): Promise<void> => {
+    draining = draining.then(async () => {
+      while (have.has(commitAt.toString()) && !commitError) {
+        const blocks: FetchedBlock[] = [];
+        let height = commitAt;
+        while (blocks.length < MAX_RANGE && have.has(height.toString())) {
+          blocks.push(have.get(height.toString())!);
+          height += 1n;
+        }
+        const chunk = {start: commitAt, len: blocks.length};
+        const result = await commitChunk(store, chunk, blocks, options.onBlock);
+        if (result.error) {
+          log.debug(`sync commit #${commitAt} failed: ${result.error}`);
+          options.onError?.();
+          commitError = result.error;
+          stopped = result.error;
+          return;
+        }
+        for (const block of blocks) have.delete(block.page.height.toString());
+        stored += result.stored;
+        commitAt = height;
+        fetchRange.noteCommitAt?.(commitAt);
+        log.debug(
+          `sync committed #${chunk.start}+${chunk.len} ` +
+            `(${result.stored} new, ${stored} this pass)`,
+        );
+      }
+    });
+    return draining;
+  };
 
   const keyOf = (chunk: SyncChunk): string => `${chunk.start}:${chunk.len}`;
 
   const launch = (chunk: SyncChunk): void => {
     const key = keyOf(chunk);
     flying.add(key);
-    const task = fetchRange(chunk.start, chunk.len)
+    fetchRange.noteCommitAt?.(commitAt);
+    const task = fetchRange(chunk.start, chunk.len, noteBlock)
       .then(blocks => {
-        ready.set(key, {chunk, blocks});
+        for (const block of blocks) noteBlock(block);
+        return drainCommits();
       })
       .catch((err: unknown) => {
         if (aborted(options.signal) || abortedError(err)) return;
@@ -656,13 +738,17 @@ const runPipeline = async (
       .finally(() => {
         flying.delete(key);
         inflight.delete(key);
+        wake?.();
       });
     inflight.set(key, task);
   };
 
+  fetchRange.noteCommitAt?.(commitAt);
+
   while (
-    (pending.length > 0 || inflight.size > 0 || ready.size > 0) &&
-    !aborted(options.signal)
+    (pending.length > 0 || inflight.size > 0 || have.size > 0) &&
+    !aborted(options.signal) &&
+    !commitError
   ) {
     while (pending.length > 0 && inflight.size < concurrency) {
       const next = pending.shift();
@@ -680,47 +766,35 @@ const runPipeline = async (
       launch({start: next.start, len: want});
     }
 
-    const nextReady = [...ready.values()].find(
-      item => item.chunk.start === commitAt,
-    );
-    if (nextReady) {
-      ready.delete(keyOf(nextReady.chunk));
-      const result = await commitChunk(
-        store,
-        nextReady.chunk,
-        nextReady.blocks,
-        options.onBlock,
-      );
-      if (result.error) {
-        log.debug(
-          `sync commit #${nextReady.chunk.start} failed: ${result.error}`,
-        );
-        options.onError?.();
-        return {stored, stopped: result.error};
-      }
-      stored += result.stored;
-      commitAt = nextReady.chunk.start + BigInt(nextReady.chunk.len);
-      log.debug(
-        `sync committed #${nextReady.chunk.start}+${nextReady.chunk.len} ` +
-          `(${result.stored} new, ${stored} this pass)`,
-      );
-      continue;
-    }
+    await drainCommits();
+    if (commitError) return {stored, stopped: commitError};
 
-    if (stopped.startsWith('fetch failed') && inflight.size === 0) {
-      return {stored, stopped};
+    if (plan.range && commitAt > plan.range.end) break;
+    if (
+      inflight.size === 0 &&
+      pending.length === 0 &&
+      !have.has(commitAt.toString())
+    ) {
+      if (stopped.startsWith('fetch failed')) return {stored, stopped};
+      return {
+        stored,
+        stopped: `missing #${commitAt} after fetch`,
+      };
     }
-    if (inflight.size === 0 && ready.size === 0) break;
+    if (inflight.size === 0 && pending.length === 0 && have.size === 0) break;
     await Promise.race([
       ...inflight.values(),
+      pulsed,
       wait(IDLE_WAIT_MS, options.signal),
     ]);
+    armPulse();
   }
 
   if (aborted(options.signal)) {
     await Promise.allSettled([...inflight.values()]);
     return {stored, stopped: 'aborted'};
   }
+  if (commitError) return {stored, stopped: commitError};
   return {stored, stopped};
 };
 
@@ -787,24 +861,23 @@ export const syncFromPeers = async (
     () => connectedPeers(node),
     options.signal,
   );
-  await sync(
-    store,
-    async (start, len) => {
-      let waited = false;
-      while (!aborted(options.signal) && connectedPeers(node).length === 0) {
-        if (!waited) {
-          log.debug('sync waiting for a connected peer');
-          waited = true;
-        }
-        await wait(500, options.signal);
+  const fetching: SyncFetcher = async (start, len, onBlock) => {
+    let waited = false;
+    while (!aborted(options.signal) && connectedPeers(node).length === 0) {
+      if (!waited) {
+        log.debug('sync waiting for a connected peer');
+        waited = true;
       }
-      if (aborted(options.signal)) {
-        throw options.signal?.reason instanceof Error
-          ? options.signal.reason
-          : new DOMException('This operation was aborted', 'AbortError');
-      }
-      return fetchRange(start, len);
-    },
-    options,
-  );
+      await wait(500, options.signal);
+    }
+    if (aborted(options.signal)) {
+      throw options.signal?.reason instanceof Error
+        ? options.signal.reason
+        : new DOMException('This operation was aborted', 'AbortError');
+    }
+    return fetchRange(start, len, onBlock);
+  };
+  fetching.preferredLen = fetchRange.preferredLen;
+  fetching.noteCommitAt = fetchRange.noteCommitAt;
+  await sync(store, fetching, options);
 };
