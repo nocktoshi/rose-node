@@ -8,7 +8,7 @@
 
 import {quic} from '@chainsafe/libp2p-quic';
 import {identify} from '@libp2p/identify';
-import type {PrivateKey} from '@libp2p/interface';
+import type {PeerId, PrivateKey} from '@libp2p/interface';
 import {kadDHT} from '@libp2p/kad-dht';
 import {ping} from '@libp2p/ping';
 import {multiaddr, type Multiaddr} from '@multiformats/multiaddr';
@@ -23,9 +23,12 @@ import {
 
 /** Prefix `keep-alive` tells libp2p's reconnect queue to redial on disconnect. */
 const KEEP_ALIVE_TAG = 'keep-alive-nockchain';
-const KEEP_ALIVE_AFTER_MS = 10_000;
-const RECONNECT_BACKOFF_MS = 15_000;
-const FLAP_MS = 2_000;
+/** Wait until a connection has stayed up before asking libp2p to keep it. */
+export const KEEP_ALIVE_AFTER_MS = 10_000;
+/** After a connection that dies immediately, refuse redial/inbound for a while. */
+export const RECONNECT_BACKOFF_MS = 15_000;
+/** Connections shorter than this are treated as flaps, not healthy drops. */
+export const FLAP_MS = 2_000;
 
 export interface SwarmOptions {
   /** Explicit Ed25519 private key; takes precedence over `identityPath`. */
@@ -38,12 +41,41 @@ export interface SwarmOptions {
 
 export type Swarm = Awaited<ReturnType<typeof createSwarm>>;
 
+/** Tracks short-lived connections so a flap cannot become a redial storm. */
+export const createPeerHold = () => {
+  const openedAt = new Map<string, number>();
+  const holdUntil = new Map<string, number>();
+
+  const blocked = (key: string, now = Date.now()): boolean =>
+    (holdUntil.get(key) ?? 0) > now;
+
+  return {
+    connect: (key: string, now = Date.now()): void => {
+      openedAt.set(key, now);
+    },
+    disconnect: (key: string, now = Date.now()): boolean => {
+      const lived = now - (openedAt.get(key) ?? now);
+      openedAt.delete(key);
+      if (lived < FLAP_MS) {
+        holdUntil.set(key, now + RECONNECT_BACKOFF_MS);
+        return true;
+      }
+      return false;
+    },
+    blocked,
+  };
+};
+
 export const createSwarm = async (opts: SwarmOptions = {}) => {
   const privateKey =
     opts.privateKey ??
     (opts.identityPath
       ? await loadOrCreateIdentity(opts.identityPath)
       : undefined);
+
+  const hold = createPeerHold();
+  const dialing = new Set<string>();
+  const keepAliveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const node = await createLibp2p({
     ...(privateKey ? {privateKey} : {}),
@@ -53,6 +85,11 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
     // connection encrypters / muxers are required.
     connectionManager: {
       maxConnections: 64,
+      reconnectRetryInterval: 2_000,
+    },
+    connectionGater: {
+      denyDialPeer: peerId => hold.blocked(peerId.toString()),
+      denyInboundEncryptedConnection: peerId => hold.blocked(peerId.toString()),
     },
     services: {
       // Identify stream stays the libp2p-standard /ipfs/id/1.0.0, which
@@ -71,20 +108,21 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       opts.listen ?? [DEFAULT_QUIC_LISTEN]
     ).join(', ')}`,
   );
-  const openedAt = new Map<string, number>();
-  const disconnectedAt = new Map<string, number>();
-  const dialing = new Set<string>();
-  const keepAliveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearKeepAliveTimer = (key: string): void => {
+    const timer = keepAliveTimers.get(key);
+    if (!timer) return;
+    clearTimeout(timer);
+    keepAliveTimers.delete(key);
+  };
 
   const dialPeer = (
-    peerId: {toString(): string},
+    peerId: PeerId,
     target: Parameters<typeof node.dial>[0],
   ): void => {
     const key = peerId.toString();
-    if (node.getConnections(peerId as never).length > 0) return;
-    if (dialing.has(key)) return;
-    const lastDrop = disconnectedAt.get(key) ?? 0;
-    if (Date.now() - lastDrop < RECONNECT_BACKOFF_MS) return;
+    if (node.getConnections(peerId).length > 0) return;
+    if (dialing.has(key) || hold.blocked(key)) return;
     dialing.add(key);
     void node
       .dial(target)
@@ -96,50 +134,52 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       });
   };
 
+  node.addEventListener('connection:open', event => {
+    const connection = event.detail;
+    log.debug(
+      `connection open ${shortId(connection.remotePeer.toString())} ` +
+        `${connection.direction} ${connection.remoteAddr.toString()}`,
+    );
+  });
   node.addEventListener('peer:connect', event => {
     const peerId = event.detail;
     const key = peerId.toString();
-    openedAt.set(key, Date.now());
+    hold.connect(key);
     log.debug(`peer connect ${shortId(key)}`);
-    const existing = keepAliveTimers.get(key);
-    if (existing) clearTimeout(existing);
-    // Tag keep-alive only after the connection has stayed up. A peer that
-    // drops immediately must not enter libp2p's reconnect loop.
-    keepAliveTimers.set(
-      key,
-      setTimeout(() => {
-        keepAliveTimers.delete(key);
-        if (node.getConnections(peerId).length === 0) return;
-        void node.peerStore
-          .merge(peerId, {
-            tags: {[KEEP_ALIVE_TAG]: {value: 50}},
-          })
-          .catch(err => {
-            log.debug(
-              `keep-alive tag failed ${shortId(key)}: ${String(err)}`,
-            );
-          });
-      }, KEEP_ALIVE_AFTER_MS),
-    );
+    clearKeepAliveTimer(key);
+    // Tag keep-alive only after the connection has stayed up. js-libp2p
+    // reconnects a tagged peer immediately on disconnect, with no backoff
+    // when the redial itself succeeds, so a peer that drops in milliseconds
+    // would otherwise flap forever.
+    const timer = setTimeout(() => {
+      keepAliveTimers.delete(key);
+      if (node.getConnections(peerId).length === 0) return;
+      void node.peerStore
+        .merge(peerId, {
+          tags: {[KEEP_ALIVE_TAG]: {value: 50}},
+        })
+        .catch(err => {
+          log.debug(`keep-alive tag failed ${shortId(key)}: ${String(err)}`);
+        });
+    }, KEEP_ALIVE_AFTER_MS);
+    timer.unref();
+    keepAliveTimers.set(key, timer);
   });
   node.addEventListener('peer:disconnect', event => {
     const peerId = event.detail;
     const key = peerId.toString();
-    const lived = Date.now() - (openedAt.get(key) ?? Date.now());
-    disconnectedAt.set(key, Date.now());
+    const flapped = hold.disconnect(key);
     log.debug(`peer disconnect ${shortId(key)}`);
-    const timer = keepAliveTimers.get(key);
-    if (timer) {
-      clearTimeout(timer);
-      keepAliveTimers.delete(key);
-    }
-    if (lived < FLAP_MS) {
-      void node.peerStore
-        .merge(peerId, {
-          tags: {[KEEP_ALIVE_TAG]: undefined},
-        })
-        .catch(() => undefined);
-    }
+    clearKeepAliveTimer(key);
+    if (!flapped) return;
+    log.debug(
+      `peer ${shortId(key)} flapped; holding reconnects for ${RECONNECT_BACKOFF_MS}ms`,
+    );
+    void node.peerStore
+      .merge(peerId, {
+        tags: {[KEEP_ALIVE_TAG]: undefined},
+      })
+      .catch(() => undefined);
   });
   // Discovery only records peers; the application still has to dial them.
   node.addEventListener('peer:discovery', event => {

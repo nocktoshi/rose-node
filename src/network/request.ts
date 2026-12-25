@@ -136,9 +136,21 @@ export const sendBatchItems = async (
   signal?: AbortSignal,
   onSent?: () => void,
 ): Promise<NockchainResponse> => {
-  const {pow, nonce} = await solvePow(n =>
-    buildBatchChallenge(n, node.peerId, peerId, items),
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException('This operation was aborted', 'AbortError');
+  }
+  const {pow, nonce} = await solvePow(
+    n => buildBatchChallenge(n, node.peerId, peerId, items),
+    1024,
+    signal,
   );
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException('This operation was aborted', 'AbortError');
+  }
   onSent?.();
   reqResStats.gen2Sent += 1;
   const peer = shortId(peerId.toString());

@@ -17,7 +17,7 @@ export {
   MAINNET_BACKBONE_NODES,
   REQ_RES_PROTOCOLS,
 } from './protocol.js';
-export {createSwarm, dialAddrs} from './swarm.js';
+export {createPeerHold, createSwarm, dialAddrs} from './swarm.js';
 export type {Swarm, SwarmOptions} from './swarm.js';
 export {reseedSwarmWhenEmpty, reseedWhenEmpty} from './maintain.js';
 export type {PeerReseeder, ReseedEmptyDeps} from './maintain.js';

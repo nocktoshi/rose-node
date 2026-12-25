@@ -26,6 +26,7 @@ interface SolveReply {
 interface PendingSolve {
   readonly challenge: Uint8Array;
   readonly queuedAt: number;
+  readonly signal?: AbortSignal;
   readonly resolve: (solution: Uint8Array | undefined) => void;
   readonly reject: (err: Error) => void;
 }
@@ -104,6 +105,12 @@ const spawnWorker = (): PoolWorker => {
   return slot;
 };
 
+const abortError = (signal?: AbortSignal): Error => {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  return new DOMException('This operation was aborted', 'AbortError');
+};
+
 const pump = (): void => {
   while (waiting.length > 0) {
     let slot = workers.find(item => !item.busy);
@@ -111,6 +118,10 @@ const pump = (): void => {
     if (!slot) return;
     const job = waiting.shift();
     if (!job) return;
+    if (job.signal?.aborted) {
+      job.reject(abortError(job.signal));
+      continue;
+    }
     const id = nextJobId++;
     slot.busy = true;
     slot.jobId = id;
@@ -125,9 +136,28 @@ const pump = (): void => {
 
 const solveChallenge = (
   challenge: Uint8Array,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> =>
   new Promise((resolve, reject) => {
-    waiting.push({challenge, queuedAt: Date.now(), resolve, reject});
+    if (signal?.aborted) {
+      reject(abortError(signal));
+      return;
+    }
+    const job: PendingSolve = {
+      challenge,
+      queuedAt: Date.now(),
+      signal,
+      resolve,
+      reject,
+    };
+    const onAbort = (): void => {
+      const index = waiting.indexOf(job);
+      if (index < 0) return;
+      waiting.splice(index, 1);
+      reject(abortError(signal));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+    waiting.push(job);
     pump();
   });
 
@@ -151,13 +181,14 @@ export interface PowResult {
 export const solvePow = async (
   buildChallenge: (nonce: bigint) => Uint8Array,
   maxAttempts = 1024,
+  signal?: AbortSignal,
 ): Promise<PowResult> => {
   const start = BigInt(Math.floor(Math.random() * 0x1_0000_0000));
   const mask = (1n << 64n) - 1n;
   let nonce = start;
   const t0 = Date.now();
   for (let i = 0; i < maxAttempts; i++) {
-    const solution = await solveChallenge(buildChallenge(nonce));
+    const solution = await solveChallenge(buildChallenge(nonce), signal);
     if (solution) {
       log.debug(`equix solved in ${Date.now() - t0}ms after ${i + 1} nonce(s)`);
       return {pow: solution, nonce};
