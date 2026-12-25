@@ -43,7 +43,8 @@ interface PoolWorker {
 }
 
 const POOL_SIZE = 4;
-const JOB_TIMEOUT_MS = 30_000;
+const JOB_TIMEOUT_MS = 120_000;
+const LOCAL_BATCH = 8;
 
 const workers: PoolWorker[] = [];
 const waiting: PendingParse[] = [];
@@ -176,7 +177,20 @@ export const processFetchedBlocks = async (
   try {
     return await processOnPool(blocks);
   } catch {
-    return await processLocal(blocks);
+    try {
+      return await processOnPool(blocks);
+    } catch {
+      if (blocks.length > LOCAL_BATCH) {
+        const processed: ProcessedBlock[] = [];
+        for (let i = 0; i < blocks.length; i += LOCAL_BATCH) {
+          processed.push(
+            ...(await processFetchedBlocks(blocks.slice(i, i + LOCAL_BATCH))),
+          );
+        }
+        return processed;
+      }
+      return await processLocal(blocks);
+    }
   }
 };
 

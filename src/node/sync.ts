@@ -44,6 +44,7 @@ const FRONTIER_PEER_RACE = 3;
 const MAX_OUTBOUND_FETCHES = 8;
 const FRONTIER_RESERVED_FETCHES = 2;
 const BUFFER_BLOCKS = 1024;
+const DECODE_BATCH = 8;
 const MAX_FETCH_RETRIES = 4;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
@@ -780,11 +781,20 @@ const runPipeline = async (
     return pending.some(coversCommit);
   };
 
+  const lowestKey = (map: Map<string, FetchedBlock> | Set<string>): string => {
+    let lowest: string | undefined;
+    const keys = map instanceof Map ? map.keys() : map.values();
+    for (const key of keys) {
+      if (lowest === undefined || BigInt(key) < BigInt(lowest)) lowest = key;
+    }
+    return lowest ?? '-';
+  };
+
   const pumpProcess = (): void => {
     while (processing < 4 && raw.size > 0) {
       const batch = [...raw.values()]
         .sort((a, b) => (blockHeight(a) < blockHeight(b) ? -1 : 1))
-        .slice(0, MAX_RANGE);
+        .slice(0, DECODE_BATCH);
       for (const block of batch) {
         const key = blockHeight(block).toString();
         raw.delete(key);
@@ -842,7 +852,11 @@ const runPipeline = async (
           stopped = result.error;
           return;
         }
-        for (const block of blocks) have.delete(blockHeight(block).toString());
+        for (const block of blocks) {
+          have.delete(
+            (block.height ?? block.page?.height ?? commitAt).toString(),
+          );
+        }
         stored += result.stored;
         commitAt = height;
         fetchRange.noteCommitAt?.(commitAt);
@@ -938,8 +952,9 @@ const runPipeline = async (
     if (!have.has(commitAt.toString()) && Date.now() - lastWaitLog >= 2_000) {
       lastWaitLog = Date.now();
       log.debug(
-        `sync waiting #${commitAt} raw=${raw.size} decoding=${decoding.size} ` +
-          `ready=${have.size} inflight=${inflight.size}`,
+        `sync waiting #${commitAt} raw=${raw.size}/${lowestKey(raw)} ` +
+          `decoding=${decoding.size}/${lowestKey(decoding)} ` +
+          `ready=${have.size}/${lowestKey(have)} inflight=${inflight.size}`,
       );
     }
 
