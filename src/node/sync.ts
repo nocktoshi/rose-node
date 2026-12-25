@@ -806,6 +806,7 @@ const runPipeline = async (
         decoding.add(key);
       }
       processing += 1;
+      const started = Date.now();
       void processFetchedBlocks(
         batch.map(block => ({
           height: blockHeight(block),
@@ -814,6 +815,12 @@ const runPipeline = async (
         })),
       )
         .then(processed => {
+          const elapsed = Date.now() - started;
+          if (elapsed >= 1_000) {
+            log.debug(
+              `decoded #${blockHeight(batch[0]!)}+${batch.length} in ${elapsed}ms`,
+            );
+          }
           for (const [i, block] of batch.entries()) {
             const ready = processed[i]!;
             have.set(blockHeight(block).toString(), {
@@ -861,6 +868,9 @@ const runPipeline = async (
           have.delete(
             (block.height ?? block.page?.height ?? commitAt).toString(),
           );
+        }
+        for (const key of [...have.keys()]) {
+          if (BigInt(key) < height) have.delete(key);
         }
         stored += result.stored;
         commitAt = height;
@@ -954,7 +964,7 @@ const runPipeline = async (
     pumpProcess();
     await drainCommits();
     if (commitError) return {stored, stopped: commitError};
-    if (!have.has(commitAt.toString()) && Date.now() - lastWaitLog >= 2_000) {
+    if (!have.has(commitAt.toString()) && Date.now() - lastWaitLog >= 10_000) {
       lastWaitLog = Date.now();
       log.debug(
         `sync waiting #${commitAt} raw=${raw.size}/${lowestKey(raw)} ` +
