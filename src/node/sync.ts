@@ -186,6 +186,7 @@ const fetchFromPeer = async (
     const reason = item?.error ?? item?.status ?? 'missing';
     throw new Error(`range #${start}+${len} ${reason}`);
   }
+  await yieldLoop();
   const blocks = await blocksFromEnvelope(item.envelope, onBlock);
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
@@ -750,7 +751,11 @@ const runPipeline = async (
     !aborted(options.signal) &&
     !commitError
   ) {
-    while (pending.length > 0 && inflight.size < concurrency) {
+    // Prefetch only on a completed 32-block boundary. While the frontier
+    // window is still filling, 3.7MB lookahead parses stall commits.
+    const launchLimit =
+      stored > 0 && commitAt % BigInt(rangeLen) === 0n ? concurrency : 1;
+    while (pending.length > 0 && inflight.size < launchLimit) {
       const next = pending.shift();
       if (!next) break;
       const want = Math.min(
