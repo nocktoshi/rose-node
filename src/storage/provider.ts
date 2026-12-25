@@ -349,6 +349,25 @@ export class BlockStore {
     return first === undefined ? undefined : BigInt(first);
   }
 
+  /** Highest canonical height present in the index, if any. */
+  getHighestCanonicalHeight(): bigint | undefined {
+    const last = [...this.canonical.getKeys({reverse: true, limit: 1})][0];
+    return last === undefined ? undefined : BigInt(last);
+  }
+
+  /** Heaviest gossip tip heard this process, used as the sync target. */
+  private heardTip: bigint | null = null;
+
+  noteHeardTip(height: bigint): void {
+    if (this.heardTip !== null && height <= this.heardTip) return;
+    this.heardTip = height;
+    this.bump();
+  }
+
+  getHeardTip(): bigint | null {
+    return this.heardTip;
+  }
+
   getBlockByHeight(height: bigint): Header | undefined {
     const id = this.getCanonicalId(height);
     return id ? this.getHeader(id) : undefined;
@@ -515,6 +534,52 @@ export class BlockStore {
   setCanonical(height: bigint, blockId: string): void {
     this.env.transactionSync(() => {
       void this.canonical.put(Number(height), blockId);
+    });
+    this.bump();
+  }
+
+  /** Record `tip` as the local head after a forward commit. */
+  setTip(tip: Tip): void {
+    this.env.transactionSync(() => {
+      void this.meta.put('tip', {
+        blockId: tip.blockId,
+        height: tip.height.toString(),
+        accumulatedWork: tip.accumulatedWork.toString(),
+      });
+    });
+    this.bump();
+  }
+
+  /**
+   * Drop every canonical height above `height` and rewind notes for those
+   * blocks. `null` clears the canonical chain. Orphan headers and bodies stay.
+   */
+  truncateAfter(height: bigint | null): void {
+    const dropped: {height: bigint; blockId: string}[] = [];
+    for (const entry of this.canonicalEntries()) {
+      if (height === null || entry.height > height) dropped.push(entry);
+    }
+    dropped.sort((a, b) => (a.height > b.height ? -1 : 1));
+    for (const entry of dropped) this.undoNoteDelta(entry.blockId);
+    this.env.transactionSync(() => {
+      for (const entry of dropped) {
+        void this.canonical.remove(Number(entry.height));
+      }
+      if (height === null) {
+        void this.meta.remove('tip');
+      } else {
+        const id = this.canonical.get(Number(height));
+        const header = id ? this.getHeader(id) : undefined;
+        if (header) {
+          void this.meta.put('tip', {
+            blockId: header.blockId,
+            height: header.height.toString(),
+            accumulatedWork: header.accumulatedWork.toString(),
+          });
+        } else {
+          void this.meta.remove('tip');
+        }
+      }
     });
     this.bump();
   }

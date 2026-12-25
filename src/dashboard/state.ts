@@ -58,7 +58,6 @@ export interface HistorySpan {
   /** Share of heights 0..tip that are fully synced. */
   readonly ratio: number;
   readonly missing: number;
-  readonly gaps: number;
 }
 
 export interface SyncLive {
@@ -72,10 +71,9 @@ export const historySpan = (store: BlockStore): HistorySpan => {
   const plan = planSync(store);
   return {
     tipHeight: plan.tipHeight,
-    floorHeight: plan.firstMissing ?? (plan.tipHeight === null ? null : 0n),
+    floorHeight: plan.nextHeight ?? (plan.tipHeight === null ? null : 0n),
     indexed: plan.complete,
     ratio: plan.percent,
     missing: plan.missing,
-    gaps: plan.gaps,
   };
 };

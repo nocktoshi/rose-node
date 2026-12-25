@@ -1,6 +1,6 @@
 /**
- * Sync — inspect persisted state, fetch missing ranges with their
- * transactions, and commit blocks, txs, and notes together.
+ * Sync — fetch the chain forward from the complete prefix at height 0,
+ * commit blocks, txs, and notes together, and advance the local tip.
  *
  * Requests use gen2 `block-with-txs` so each height is fetched once. The
  * worker keeps several peers busy and starts the next range as soon as one
@@ -21,9 +21,9 @@ import type {ResponseEnvelope} from '../network/messages.js';
 import {parseHeardBlock, type Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
-import {planSync, type SyncPlan} from './plan.js';
+import {ensurePrefix, planSync, type SyncPlan} from './plan.js';
 
-export {planSync} from './plan.js';
+export {ensurePrefix, planSync} from './plan.js';
 export type {SyncPlan, SyncRange} from './plan.js';
 
 const MAX_RANGE = 32;
@@ -74,6 +74,8 @@ export interface SyncOptions {
   readonly concurrency?: number;
   readonly maxBlocks?: number;
   readonly idle?: boolean;
+  /** Latest heard network tip; defaults to the store's heard tip. */
+  readonly targetHeight?: () => bigint | null;
 }
 
 export interface SyncResult {
@@ -96,17 +98,20 @@ const connectedPeers = (node: Swarm): PeerId[] => [
 
 const chunksOf = (plan: SyncPlan, rangeLen: number): SyncChunk[] => {
   const chunks: SyncChunk[] = [];
-  for (const range of plan.ranges) {
-    let start = range.start;
-    while (start <= range.end) {
-      const remain = Number(range.end - start + 1n);
-      const len = Math.min(rangeLen, remain);
-      chunks.push({start, len});
-      start += BigInt(len);
-    }
+  const range = plan.range;
+  if (!range) return chunks;
+  let start = range.start;
+  while (start <= range.end) {
+    const remain = Number(range.end - start + 1n);
+    const len = Math.min(rangeLen, remain);
+    chunks.push({start, len});
+    start += BigInt(len);
   }
   return chunks;
 };
+
+const targetOf = (store: BlockStore, options: SyncOptions): bigint | null =>
+  options.targetHeight?.() ?? store.getHeardTip();
 
 const yieldLoop = (): Promise<void> =>
   new Promise(resolve => {
@@ -539,16 +544,14 @@ const checkLinks = (
     }
   }
   const first = ordered[0]!;
-  const last = ordered[ordered.length - 1]!;
   if (chunk.start > 0n) {
     const below = store.getBlockByHeight(chunk.start - 1n);
-    if (below && first.page.parent !== below.blockId) {
+    if (!below) {
+      return `missing parent height #${chunk.start - 1n}`;
+    }
+    if (first.page.parent !== below.blockId) {
       return `fork at #${chunk.start}: got ${first.page.blockId}, expected parent ${below.blockId}`;
     }
-  }
-  const above = store.getBlockByHeight(chunk.start + BigInt(chunk.len));
-  if (above && above.parent !== last.page.blockId) {
-    return `fork at #${last.page.height}: got ${last.page.blockId}, expected ${above.parent}`;
   }
   return null;
 };
@@ -578,6 +581,12 @@ const commitChunk = async (
       setImmediate(resolve);
     });
   }
+  const last = ordered[ordered.length - 1]!;
+  store.setTip({
+    blockId: last.page.blockId,
+    height: last.page.height,
+    accumulatedWork: last.page.accumulatedWork,
+  });
   return {stored, error: null};
 };
 
@@ -627,21 +636,9 @@ const runPipeline = async (
   const flying = new Set<string>();
   let stored = 0;
   let stopped = 'caught up';
+  let commitAt = pending[0]?.start ?? 0n;
 
   const keyOf = (chunk: SyncChunk): string => `${chunk.start}:${chunk.len}`;
-
-  const lowestOutstanding = (): bigint | null => {
-    let lowest: bigint | null = pending[0]?.start ?? null;
-    for (const key of flying) {
-      const start = BigInt(key.split(':')[0] ?? '0');
-      if (lowest === null || start < lowest) lowest = start;
-    }
-    for (const item of ready.values()) {
-      if (lowest === null || item.chunk.start < lowest)
-        lowest = item.chunk.start;
-    }
-    return lowest;
-  };
 
   const launch = (chunk: SyncChunk): void => {
     const key = keyOf(chunk);
@@ -683,32 +680,28 @@ const runPipeline = async (
       launch({start: next.start, len: want});
     }
 
-    const lowestReady = [...ready.values()].sort((a, b) =>
-      a.chunk.start < b.chunk.start ? -1 : 1,
-    )[0];
-    const outstanding = lowestOutstanding();
-    if (
-      lowestReady &&
-      outstanding !== null &&
-      lowestReady.chunk.start === outstanding
-    ) {
-      ready.delete(keyOf(lowestReady.chunk));
+    const nextReady = [...ready.values()].find(
+      item => item.chunk.start === commitAt,
+    );
+    if (nextReady) {
+      ready.delete(keyOf(nextReady.chunk));
       const result = await commitChunk(
         store,
-        lowestReady.chunk,
-        lowestReady.blocks,
+        nextReady.chunk,
+        nextReady.blocks,
         options.onBlock,
       );
       if (result.error) {
         log.debug(
-          `sync commit #${lowestReady.chunk.start} failed: ${result.error}`,
+          `sync commit #${nextReady.chunk.start} failed: ${result.error}`,
         );
         options.onError?.();
         return {stored, stopped: result.error};
       }
       stored += result.stored;
+      commitAt = nextReady.chunk.start + BigInt(nextReady.chunk.len);
       log.debug(
-        `sync committed #${lowestReady.chunk.start}+${lowestReady.chunk.len} ` +
+        `sync committed #${nextReady.chunk.start}+${nextReady.chunk.len} ` +
           `(${result.stored} new, ${stored} this pass)`,
       );
       continue;
@@ -732,42 +725,44 @@ const runPipeline = async (
 };
 
 /**
- * Fill every planned gap once. Tests inject `fetchRange`. Production uses
- * {@link peerRangeFetcher}.
+ * Fetch the next forward window once. Tests inject `fetchRange`. Production
+ * uses {@link peerRangeFetcher}.
  */
 export const syncOnce = async (
   store: BlockStore,
   fetchRange: SyncFetcher,
   options: SyncOptions = {},
 ): Promise<SyncResult> => {
-  const plan = planSync(store);
+  ensurePrefix(store);
+  const plan = planSync(store, targetOf(store, options));
   options.onPlan?.(plan);
   log.debug(
     `sync plan tip=${plan.tipHeight ?? 'none'} missing=${plan.missing} ` +
-      `gaps=${plan.gaps} first=${plan.firstMissing ?? 'none'}`,
+      `next=${plan.nextHeight ?? 'none'}`,
   );
   if (plan.tipHeight === null) return {stored: 0, stopped: 'no tip'};
-  if (plan.ranges.length === 0) return {stored: 0, stopped: 'caught up'};
+  if (plan.range === null) return {stored: 0, stopped: 'caught up'};
   const result = await runPipeline(store, fetchRange, options, plan);
   log.debug(`sync pass stored=${result.stored} stopped=${result.stopped}`);
   const tip = store.getTip();
-  if (tip && planSync(store).firstMissing === null) {
+  if (tip && planSync(store, targetOf(store, options)).nextHeight === null) {
     indexChainState(store, tip.height);
   }
-  options.onPlan?.(planSync(store));
+  options.onPlan?.(planSync(store, targetOf(store, options)));
   return result;
 };
 
-/** Keep filling gaps until aborted. Replans after each pass and when idle. */
+/** Keep fetching forward until aborted. Replans after each pass and when idle. */
 export const sync = async (
   store: BlockStore,
   fetchRange: SyncFetcher,
   options: SyncOptions = {},
 ): Promise<void> => {
   while (!aborted(options.signal)) {
-    const plan = planSync(store);
+    ensurePrefix(store);
+    const plan = planSync(store, targetOf(store, options));
     options.onPlan?.(plan);
-    if (plan.tipHeight !== null && plan.ranges.length > 0) {
+    if (plan.tipHeight !== null && plan.range !== null) {
       const result = await syncOnce(store, fetchRange, {
         ...options,
         idle: false,

@@ -12,7 +12,7 @@ export type {
   CrossCheckMismatch,
   CrossCheckResult,
 } from './crosscheck.js';
-export {planSync} from './plan.js';
+export {ensurePrefix, planSync} from './plan.js';
 export type {SyncPlan, SyncRange} from './plan.js';
 export {peerRangeFetcher, sync, syncFromPeers, syncOnce} from './sync.js';
 export type {

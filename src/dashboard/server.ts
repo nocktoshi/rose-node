@@ -65,12 +65,10 @@ const snapshot = (
     ? {
         tipHeight: state.plan.tipHeight,
         floorHeight:
-          state.plan.firstMissing ??
-          (state.plan.tipHeight === null ? null : 0n),
+          state.plan.nextHeight ?? (state.plan.tipHeight === null ? null : 0n),
         indexed: state.plan.complete,
         ratio: state.plan.percent,
         missing: state.plan.missing,
-        gaps: state.plan.gaps,
       }
     : historySpan(store);
   const mem = process.memoryUsage();
@@ -80,7 +78,6 @@ const snapshot = (
     indexed: history.indexed,
     backfillRatio: history.ratio,
     missing: history.missing,
-    gaps: history.gaps,
     peers: peers(),
     mempool: store.txCount(),
     gossip: state.gossip,

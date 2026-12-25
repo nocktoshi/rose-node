@@ -1,14 +1,11 @@
 /**
- * TipFollower — the Phase 1 ingest path.
+ * TipFollower — gossip ingest.
  *
- * Wires inbound gossip to the store: a `%heard-block` is parsed into a
- * {@link Page}, index-validated, and persisted via {@link BlockStore.acceptBlock}
- * (which also performs heaviest-chain fork choice). The raw gossip frame
- * (`jam([%heard-block page])`) is stored as the immutable block body.
- *
- * Index-validation that fails structurally (bad version/digest) skips the
- * block; a missing parent is normal while following the tip without backfill
- * and is not a failure.
+ * Heard transactions always go into the mempool. Heard blocks update the
+ * network tip used as the sync target. A block is stored only when the local
+ * chain is a complete prefix from height 0 and the block extends that tip.
+ * An unlinked gossip tip is not persisted: without ancestors it cannot be
+ * verified.
  */
 
 import type {Validator, ValidationResult} from '../consensus/index.js';
@@ -23,6 +20,7 @@ import {
 import {indexPageTransactions} from '../consensus/tx/decode.js';
 import type {AcceptResult, BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
+import {completePrefixHeight} from './plan.js';
 
 const peerTag = (ctx: PeerContext): string =>
   ctx.peerId ? shortId(ctx.peerId.toString()) : '?';
@@ -48,12 +46,29 @@ export interface TipFollowerEvents {
   onError?: (err: unknown, ctx: PeerContext) => void;
 }
 
+/** True when `page` may be stored as the next block on a complete prefix. */
+export const canFollowTip = (store: BlockStore, page: Page): boolean => {
+  const tip = store.getTip();
+  const prefix = completePrefixHeight(store);
+  if (!tip) return page.height === 0n && prefix === null;
+  if (prefix !== tip.height) return false;
+  return page.parent === tip.blockId && page.height === tip.height + 1n;
+};
+
 export class TipFollower {
+  private heardHeight: bigint | null = null;
+  private heardWork = 0n;
+
   constructor(
     private readonly store: BlockStore,
     private readonly validator: Validator,
     private readonly events: TipFollowerEvents = {},
   ) {}
+
+  /** Heaviest gossip tip heard so far, if any. */
+  get networkTipHeight(): bigint | null {
+    return this.heardHeight;
+  }
 
   /** Handle one inbound gossip payload (jammed `[%heard-... ...]`). */
   handleGossip(message: Uint8Array, ctx: PeerContext): void {
@@ -107,6 +122,19 @@ export class TipFollower {
     const validation = this.validator.validate(page, parent, this.store);
     if (!validation.ok) {
       this.events.onRejected?.(page, validation);
+      return;
+    }
+
+    if (this.heardHeight === null || page.accumulatedWork > this.heardWork) {
+      this.heardHeight = page.height;
+      this.heardWork = page.accumulatedWork;
+      this.store.noteHeardTip(page.height);
+    }
+
+    if (!canFollowTip(this.store, page)) {
+      log.debug(
+        `heard-block #${page.height} noted as network tip; waiting for prefix sync`,
+      );
       return;
     }
 

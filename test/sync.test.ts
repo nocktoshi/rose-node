@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {indexPageTransactions} from '../src/consensus/tx/decode.js';
-import {planSync} from '../src/node/plan.js';
+import {ensurePrefix, planSync} from '../src/node/plan.js';
 import {
   syncOnce,
   type FetchedBlock,
@@ -45,10 +45,14 @@ const storeComplete = (
   txIds: readonly string[] = [],
 ): void => {
   const page = pageAt(height, txIds);
-  if (tip) store.acceptBlock(page, body(`block-${height}`));
-  else {
-    store.putBlock(page, body(`block-${height}`));
-    store.setCanonical(height, page.blockId);
+  store.putBlock(page, body(`block-${height}`));
+  store.setCanonical(height, page.blockId);
+  if (tip) {
+    store.setTip({
+      blockId: page.blockId,
+      height: page.height,
+      accumulatedWork: page.accumulatedWork,
+    });
   }
   for (const txId of txIds) store.putTxs([{txId, body: body(txId)}]);
   indexPageTransactions(store, page);
@@ -75,6 +79,8 @@ const chainFetcher =
     return blocks;
   };
 
+const target5 = {targetHeight: () => 5n};
+
 describe('planSync', () => {
   let dir: string;
   let store: BlockStore;
@@ -92,16 +98,16 @@ describe('planSync', () => {
     expect(planSync(store)).toMatchObject({
       tipHeight: null,
       complete: 0,
-      ranges: [],
+      range: null,
     });
   });
 
-  it('plans every ancestor when only the tip is stored', () => {
+  it('plans a forward fetch from 0 when only a high tip is stored', () => {
     store.acceptBlock(pageAt(5n), body('tip'));
     const plan = planSync(store);
     expect(plan.tipHeight).toBe(5n);
-    expect(plan.firstMissing).toBe(0n);
-    expect(plan.ranges).toEqual([{start: 0n, end: 4n}]);
+    expect(plan.nextHeight).toBe(0n);
+    expect(plan.range).toEqual({start: 0n, end: 5n});
   });
 
   it('reports a complete chain through genesis', () => {
@@ -110,24 +116,36 @@ describe('planSync', () => {
     const plan = planSync(store);
     expect(plan.missing).toBe(0);
     expect(plan.percent).toBe(100);
-    expect(plan.ranges).toEqual([]);
+    expect(plan.range).toBeNull();
   });
 
-  it('finds a middle gap', () => {
+  it('stops the prefix at the first hole', () => {
     storeComplete(store, 0n);
     storeComplete(store, 1n);
     storeComplete(store, 4n, true);
     const plan = planSync(store);
-    expect(plan.ranges).toEqual([{start: 2n, end: 3n}]);
-    expect(plan.gaps).toBe(1);
+    expect(plan.prefixHeight).toBe(1n);
+    expect(plan.nextHeight).toBe(2n);
+    expect(plan.range).toEqual({start: 2n, end: 4n});
   });
 
   it('marks stored blocks without transactions or notes as incomplete', () => {
-    storeComplete(store, 0n);
+    storeComplete(store, 0n, true);
     const page = pageAt(1n, ['tx-a']);
     store.acceptBlock(page, body('block-1'));
     const plan = planSync(store);
-    expect(plan.ranges).toEqual([{start: 1n, end: 1n}]);
+    expect(plan.nextHeight).toBe(1n);
+    expect(plan.range).toEqual({start: 1n, end: 1n});
+  });
+
+  it('drops a suffix above the complete prefix', () => {
+    storeComplete(store, 0n);
+    storeComplete(store, 1n, true);
+    storeComplete(store, 4n, true);
+    expect(ensurePrefix(store)).toBe(true);
+    expect(store.getCanonicalId(4n)).toBeUndefined();
+    expect(store.getTip()?.height).toBe(1n);
+    expect(planSync(store).range).toBeNull();
   });
 });
 
@@ -138,22 +156,24 @@ describe('syncOnce', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'rose-node-sync-'));
     store = BlockStore.open(dir);
-    store.acceptBlock(pageAt(5n), body('tip'));
   });
   afterEach(async () => {
     await store.close();
     rmSync(dir, {recursive: true, force: true});
   });
 
-  it('fills planned ranges down to genesis and makes them canonical', async () => {
-    const res = await syncOnce(store, chainFetcher(), {concurrency: 2});
+  it('fetches from height 0 through the target and sets the tip', async () => {
+    const res = await syncOnce(store, chainFetcher(), {
+      concurrency: 2,
+      ...target5,
+    });
     expect(res.stopped).toBe('caught up');
     for (let h = 0n; h <= 5n; h++) {
       expect(store.getCanonicalId(h)).toBe(id(h));
       expect(store.getHeader(id(h))?.height).toBe(h);
     }
     expect(store.getTip()?.height).toBe(5n);
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 5n).missing).toBe(0);
   });
 
   it('resumes after a partial run and skips complete heights', async () => {
@@ -161,14 +181,32 @@ describe('syncOnce', () => {
       maxBlocks: 2,
       rangeLen: 2,
       concurrency: 1,
+      ...target5,
     });
     expect(first.stored).toBe(2);
     expect(store.getCanonicalId(0n)).toBe(id(0n));
     expect(store.getCanonicalId(1n)).toBe(id(1n));
 
-    const second = await syncOnce(store, chainFetcher(), {concurrency: 2});
+    const second = await syncOnce(store, chainFetcher(), {
+      concurrency: 2,
+      ...target5,
+    });
     expect(second.stopped).toBe('caught up');
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 5n).missing).toBe(0);
+  });
+
+  it('truncates a suffix above a hole and continues from the prefix', async () => {
+    storeComplete(store, 0n);
+    storeComplete(store, 1n, true);
+    store.acceptBlock(pageAt(5n), body('tip'));
+    const res = await syncOnce(store, chainFetcher(), {
+      concurrency: 2,
+      ...target5,
+    });
+    expect(res.stopped).toBe('caught up');
+    expect(store.getTip()?.height).toBe(5n);
+    expect(store.getCanonicalId(2n)).toBe(id(2n));
+    expect(planSync(store, 5n).missing).toBe(0);
   });
 
   it('stops on a parent-id mismatch', async () => {
@@ -188,19 +226,17 @@ describe('syncOnce', () => {
       }
       return blocks;
     };
-    const res = await syncOnce(store, liar, {concurrency: 1, rangeLen: 8});
+    const res = await syncOnce(store, liar, {
+      concurrency: 1,
+      rangeLen: 8,
+      ...target5,
+    });
     expect(res.stored).toBe(0);
     expect(res.stopped).toContain('fork');
   });
 
   it('indexes notes from bundled transactions in the same commit', async () => {
     const txBody = body('raw-tx');
-    await store.close();
-    rmSync(dir, {recursive: true, force: true});
-    dir = mkdtempSync(join(tmpdir(), 'rose-node-sync-tx-'));
-    store = BlockStore.open(dir);
-    const tip = pageAt(1n, ['tx-a']);
-    store.acceptBlock(tip, body('tip'));
     const fetch: SyncFetcher = async (start, len) => {
       const blocks: FetchedBlock[] = [];
       for (let i = 0; i < len; i++) {
@@ -213,10 +249,13 @@ describe('syncOnce', () => {
       }
       return blocks;
     };
-    await syncOnce(store, fetch, {concurrency: 1});
+    await syncOnce(store, fetch, {
+      concurrency: 1,
+      targetHeight: () => 1n,
+    });
     expect(store.hasTx('tx-a')).toBe(true);
     expect(store.hasNoteDelta(id(1n))).toBe(true);
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 1n).missing).toBe(0);
   });
 
   it('keeps more than one range in flight and starts the next as one finishes', async () => {
@@ -224,9 +263,10 @@ describe('syncOnce', () => {
     await syncOnce(store, chainFetcher(40, inflight), {
       concurrency: 3,
       rangeLen: 1,
+      ...target5,
     });
     expect(inflight.max).toBeGreaterThan(1);
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 5n).missing).toBe(0);
   });
 
   it('splits chunks when the fetcher prefers single blocks', async () => {
@@ -236,10 +276,14 @@ describe('syncOnce', () => {
       return chainFetcher()(start, len);
     };
     fetch.preferredLen = () => 1;
-    const res = await syncOnce(store, fetch, {concurrency: 2, rangeLen: 4});
+    const res = await syncOnce(store, fetch, {
+      concurrency: 2,
+      rangeLen: 4,
+      ...target5,
+    });
     expect(res.stopped).toBe('caught up');
     expect(seen.every(len => len === 1)).toBe(true);
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 5n).missing).toBe(0);
   });
 
   it('stops cleanly when aborted', async () => {
@@ -251,6 +295,7 @@ describe('syncOnce', () => {
     const res = await syncOnce(store, fetch, {
       concurrency: 1,
       signal: abort.signal,
+      ...target5,
     });
     expect(res.stopped).toBe('aborted');
   });
@@ -262,10 +307,17 @@ describe('syncOnce', () => {
       if (start === 0n && calls === 1) throw new Error('peer down');
       return chainFetcher()(start, len);
     };
-    const first = await syncOnce(store, fetch, {concurrency: 2, rangeLen: 2});
+    const first = await syncOnce(store, fetch, {
+      concurrency: 2,
+      rangeLen: 2,
+      ...target5,
+    });
     expect(first.stopped).toContain('fetch failed');
-    const second = await syncOnce(store, chainFetcher(), {concurrency: 2});
+    const second = await syncOnce(store, chainFetcher(), {
+      concurrency: 2,
+      ...target5,
+    });
     expect(second.stopped).toBe('caught up');
-    expect(planSync(store).missing).toBe(0);
+    expect(planSync(store, 5n).missing).toBe(0);
   });
 });

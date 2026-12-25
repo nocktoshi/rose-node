@@ -7,7 +7,6 @@ export interface TuiMetrics {
   readonly backfillRatio: number;
   readonly indexed: number;
   readonly missing?: number;
-  readonly gaps?: number;
   readonly peers: number;
   readonly mempool: number;
   readonly gossip: {
@@ -95,18 +94,8 @@ export const renderTui = (
       : synced
         ? '🟢 synced'
         : '⏳ syncing';
-  lines.push(
-    clip(
-      `🌹 🌹 🌹 rose-node 🌹 🌹 🌹`,
-      width,
-    ),
-  );
-  lines.push(
-    clip(
-      `${state}  ${now.toLocaleTimeString()}`,
-      width,
-    ),
-  );
+  lines.push(clip(`🌹 🌹 🌹 rose-node 🌹 🌹 🌹`, width));
+  lines.push(clip(`${state}  ${now.toLocaleTimeString()}`, width));
   lines.push(clip(''.padEnd(width, '-'), width));
   const tip =
     metrics.tipHeight === null ? 'none' : formatTip(metrics.tipHeight);
@@ -126,7 +115,7 @@ export const renderTui = (
   );
   lines.push(
     clip(
-      `heights    ${metrics.indexed} complete   ${metrics.missing ?? 0} remaining   ${metrics.gaps ?? 0} gaps`,
+      `heights    ${metrics.indexed} complete   ${metrics.missing ?? 0} remaining`,
       width,
     ),
   );

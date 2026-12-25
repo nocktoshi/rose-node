@@ -29,9 +29,8 @@ Verified live against mainnet:
   heaviest chain by accumulated work and resumes from the stored tip on
   restart.
 - **Mempool** — indexes heard transactions (tx-id → raw tx) as they gossip.
-- **Sync** — walks persisted state from block 0, plans missing ranges, and
-  fetches blocks with their transactions in the background until the index is
-  complete.
+- **Sync** — keeps a complete prefix from block 0, fetches forward toward the
+  heard tip, and follows gossip only after that prefix has caught up.
 - **Verification** — an offline chain-consistency check; full **block-id
   recompute** (`compute-digest`, incl. the STARK `hash-proof` transcript —
   byte-exact against real mainnet blocks); plus an optional cross-check of recent
@@ -67,7 +66,7 @@ One command installs Docker if needed, pulls the published image, and leaves the
 curl -fsSL https://raw.githubusercontent.com/nocktoshi/rose-node/main/install.sh | sudo sh
 ```
 
-A fresh index syncs from block 0 and then follows the tip. A later image keeps `/var/lib/rose-node` and resumes from the gaps in that store. After install, use the host commands:
+A fresh index syncs from block 0 and then follows the tip. A later image keeps `/var/lib/rose-node` and resumes from the complete prefix in that store. If anything is stored above a hole, that suffix is dropped and sync continues from the prefix. After install, use the host commands:
 
 ```sh
 rose-node start

@@ -234,4 +234,25 @@ describe('BlockStore', () => {
       },
     ]);
   });
+
+  it('truncates canonical heights above a prefix and restores the tip', () => {
+    store.acceptBlock(
+      mkPage({blockId: 'b0', height: 0n, accumulatedWork: 10n}),
+      body('b0'),
+    );
+    store.acceptBlock(
+      mkPage({blockId: 'b1', parent: 'b0', height: 1n, accumulatedWork: 20n}),
+      body('b1'),
+    );
+    store.acceptBlock(
+      mkPage({blockId: 'b2', parent: 'b1', height: 2n, accumulatedWork: 30n}),
+      body('b2'),
+    );
+    store.truncateAfter(0n);
+    expect(store.getCanonicalId(0n)).toBe('b0');
+    expect(store.getCanonicalId(1n)).toBeUndefined();
+    expect(store.getCanonicalId(2n)).toBeUndefined();
+    expect(store.getTip()?.blockId).toBe('b0');
+    expect(store.getHighestCanonicalHeight()).toBe(0n);
+  });
 });

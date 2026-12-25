@@ -2,8 +2,18 @@ import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {
+  atom,
+  cons,
+  digestFromBelts,
+  digestToBase58,
+  jamTree,
+  UBig,
+  type NounTree,
+} from '@nockchain/rose-ts/internal';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {IndexValidator} from '../src/consensus/index.js';
+import {indexPageTransactions} from '../src/consensus/tx/decode.js';
 import {
   parseHeardBlock,
   parseHeardTx,
@@ -35,7 +45,7 @@ describe.skipIf(!hasFixture)('TipFollower ingest — real mainnet block', () => 
     rmSync(dir, {recursive: true, force: true});
   });
 
-  it('parses, indexes, and sets the tip from a gossip frame', () => {
+  it('notes a gossip tip without storing it before the prefix is synced', () => {
     const message = readFileSync(fixture);
     const expected: Page = parseHeardBlock(message);
 
@@ -48,16 +58,11 @@ describe.skipIf(!hasFixture)('TipFollower ingest — real mainnet block', () => 
 
     follower.handleGossip(message, ctx);
 
-    expect(ingested?.blockId).toBe(expected.blockId);
-    expect(store.has(expected.blockId)).toBe(true);
-    expect(store.getTip()?.blockId).toBe(expected.blockId);
-    expect(store.getTip()?.height).toBe(expected.height);
-    // The stored body (proof-stripped by default) re-parses to the same block.
-    expect(parseHeardBlock(store.getBody(expected.blockId)!).blockId).toBe(
-      expected.blockId,
-    );
-    // It is canonical at its height.
-    expect(store.getCanonicalId(expected.height)).toBe(expected.blockId);
+    expect(ingested).toBeUndefined();
+    expect(follower.networkTipHeight).toBe(expected.height);
+    expect(store.getHeardTip()).toBe(expected.height);
+    expect(store.has(expected.blockId)).toBe(false);
+    expect(store.getTip()).toBeUndefined();
   });
 });
 
@@ -125,5 +130,98 @@ describe.skipIf(!hasTxFixture)('TipFollower ingest — real mainnet tx', () => {
     expect(store.hasTx(expected.txId)).toBe(true);
     expect(store.getTx(expected.txId)).toEqual(new Uint8Array(message));
     expect(store.txCount()).toBe(1);
+  });
+});
+
+const belt = (n: bigint): NounTree => atom(UBig.from(n));
+const digestNoun = (
+  a: bigint,
+  b: bigint,
+  c: bigint,
+  d: bigint,
+  e: bigint,
+): NounTree =>
+  cons(belt(a), cons(belt(b), cons(belt(c), cons(belt(d), belt(e)))));
+const digestId = (
+  a: bigint,
+  b: bigint,
+  c: bigint,
+  d: bigint,
+  e: bigint,
+): string => digestToBase58(digestFromBelts([a, b, c, d, e]));
+const cord = (text: string): NounTree => {
+  let value = 0n;
+  for (let i = text.length - 1; i >= 0; i--) {
+    value = (value << 8n) | BigInt(text.charCodeAt(i));
+  }
+  return atom(UBig.from(value));
+};
+const bignum = (n: bigint): NounTree =>
+  cons(cord('bn'), cons(belt(n), belt(0n)));
+const tuple = (fields: readonly NounTree[]): NounTree => {
+  let node = fields[fields.length - 1]!;
+  for (let i = fields.length - 2; i >= 0; i--) node = cons(fields[i]!, node);
+  return node;
+};
+
+const heardV0 = (
+  id: readonly [bigint, bigint, bigint, bigint, bigint],
+  parent: readonly [bigint, bigint, bigint, bigint, bigint],
+  height: bigint,
+  work: bigint,
+): Uint8Array =>
+  jamTree(
+    cons(
+      cord('heard-block'),
+      tuple([
+        digestNoun(...id),
+        belt(0n),
+        digestNoun(...parent),
+        belt(0n),
+        belt(0n),
+        belt(1000n),
+        belt(0n),
+        bignum(100n),
+        bignum(work),
+        belt(height),
+        belt(0n),
+      ]),
+    ),
+  );
+
+describe('TipFollower follow gate', () => {
+  let dir: string;
+  let store: BlockStore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'rose-node-follow-'));
+    store = BlockStore.open(dir);
+  });
+  afterEach(async () => {
+    await store.close();
+    rmSync(dir, {recursive: true, force: true});
+  });
+
+  it('stores the next parent-linked block once the prefix is complete', () => {
+    const genesis = heardV0(
+      [1n, 1n, 1n, 1n, 1n],
+      [9n, 9n, 9n, 9n, 9n],
+      0n,
+      10n,
+    );
+    const next = heardV0([2n, 2n, 2n, 2n, 2n], [1n, 1n, 1n, 1n, 1n], 1n, 20n);
+    const follower = new TipFollower(store, new IndexValidator());
+
+    follower.handleGossip(genesis, ctx);
+    expect(store.getTip()?.height).toBe(0n);
+    expect(store.getCanonicalId(0n)).toBe(digestId(1n, 1n, 1n, 1n, 1n));
+
+    const page0 = parseHeardBlock(genesis);
+    indexPageTransactions(store, page0);
+
+    follower.handleGossip(next, ctx);
+    expect(store.getTip()?.height).toBe(1n);
+    expect(store.getCanonicalId(1n)).toBe(digestId(2n, 2n, 2n, 2n, 2n));
+    expect(follower.networkTipHeight).toBe(1n);
   });
 });

@@ -331,7 +331,7 @@ const runStart = async (): Promise<void> => {
   const samples: {at: number; complete: number}[] = [];
 
   const refreshProgress = (): void => {
-    const plan = planSync(node.store);
+    const plan = planSync(node.store, node.follower.networkTipHeight);
     dash.plan = plan;
     const now = Date.now();
     samples.push({at: now, complete: plan.complete});
@@ -347,7 +347,8 @@ const runStart = async (): Promise<void> => {
 
   const progress = setInterval(() => {
     refreshProgress();
-    const plan = dash.plan ?? planSync(node.store);
+    const plan =
+      dash.plan ?? planSync(node.store, node.follower.networkTipHeight);
     log.info(
       formatProgress({
         tipHeight: plan.tipHeight,
@@ -376,6 +377,7 @@ const runStart = async (): Promise<void> => {
       refreshProgress();
     },
     concurrency: 4,
+    targetHeight: () => node.follower.networkTipHeight,
   });
 
   const shutdown = async (signal: string): Promise<void> => {
@@ -405,8 +407,12 @@ const runStart = async (): Promise<void> => {
   refreshProgress();
   log.info(
     formatProgress({
-      tipHeight: dash.plan?.tipHeight ?? planSync(node.store).tipHeight,
-      percent: dash.plan?.percent ?? planSync(node.store).percent,
+      tipHeight:
+        dash.plan?.tipHeight ??
+        planSync(node.store, node.follower.networkTipHeight).tipHeight,
+      percent:
+        dash.plan?.percent ??
+        planSync(node.store, node.follower.networkTipHeight).percent,
       throughput: dash.throughput,
       etaSeconds: dash.etaSeconds,
       synced: dash.synced,

@@ -1,9 +1,10 @@
 /**
- * Inspect persisted canonical state from height 0 through the tip and
- * describe every missing block, missing transaction body, and unindexed note.
+ * Inspect the complete canonical prefix from height 0 and describe how far
+ * sync still has to fetch toward the local or heard tip.
  */
 
 import type {BlockStore} from '../storage/index.js';
+import {log} from '../log.js';
 
 export interface SyncRange {
   readonly start: bigint;
@@ -14,9 +15,9 @@ export interface SyncPlan {
   readonly tipHeight: bigint | null;
   readonly complete: number;
   readonly missing: number;
-  readonly gaps: number;
-  readonly firstMissing: bigint | null;
-  readonly ranges: readonly SyncRange[];
+  readonly nextHeight: bigint | null;
+  readonly prefixHeight: bigint | null;
+  readonly range: SyncRange | null;
   readonly percent: number;
 }
 
@@ -24,15 +25,18 @@ const emptyPlan = (): SyncPlan => ({
   tipHeight: null,
   complete: 0,
   missing: 0,
-  gaps: 0,
-  firstMissing: null,
-  ranges: [],
+  nextHeight: 0n,
+  prefixHeight: null,
+  range: null,
   percent: 0,
 });
 
-const cached = new WeakMap<BlockStore, {revision: number; plan: SyncPlan}>();
+const cached = new WeakMap<
+  BlockStore,
+  {revision: number; target: string; plan: SyncPlan}
+>();
 
-const heightComplete = (store: BlockStore, height: bigint): boolean => {
+export const heightComplete = (store: BlockStore, height: bigint): boolean => {
   const blockId = store.getCanonicalId(height);
   if (!blockId) return false;
   const header = store.getHeader(blockId);
@@ -43,81 +47,88 @@ const heightComplete = (store: BlockStore, height: bigint): boolean => {
   return header.txIds.length === 0 && header.coinbaseRecipients === 0;
 };
 
-const markMissing = (
-  height: bigint,
-  state: {
-    firstMissing: bigint | null;
-    gapStart: bigint | null;
-  },
-): void => {
-  if (state.firstMissing === null) state.firstMissing = height;
-  if (state.gapStart === null) state.gapStart = height;
+/** Last complete height in the prefix from 0, or null when height 0 is missing. */
+export const completePrefixHeight = (store: BlockStore): bigint | null => {
+  let height = 0n;
+  while (heightComplete(store, height)) height += 1n;
+  return height === 0n ? null : height - 1n;
 };
 
-const closeGap = (
-  height: bigint,
-  ranges: SyncRange[],
-  gapStart: bigint | null,
+const heavier = (
+  a: bigint | null | undefined,
+  b: bigint | null | undefined,
 ): bigint | null => {
-  if (gapStart === null) return null;
-  ranges.push({start: gapStart, end: height - 1n});
-  return null;
+  if (a === null || a === undefined) return b ?? null;
+  if (b === null || b === undefined) return a;
+  return a > b ? a : b;
 };
 
-const computePlan = (store: BlockStore): SyncPlan => {
-  const tip = store.getTip();
-  if (!tip) return emptyPlan();
-
-  const ranges: SyncRange[] = [];
-  let complete = 0;
-  const state = {
-    firstMissing: null as bigint | null,
-    gapStart: null as bigint | null,
-  };
-  let expected = 0n;
-
-  for (const {height} of store.canonicalEntries()) {
-    if (height > tip.height) break;
-    while (expected < height) {
-      markMissing(expected, state);
-      expected += 1n;
-    }
-    if (height !== expected) continue;
-    if (heightComplete(store, height)) {
-      complete += 1;
-      state.gapStart = closeGap(height, ranges, state.gapStart);
-    } else {
-      markMissing(height, state);
-    }
-    expected = height + 1n;
-  }
-  while (expected <= tip.height) {
-    markMissing(expected, state);
-    expected += 1n;
-  }
-  if (state.gapStart !== null) {
-    ranges.push({start: state.gapStart, end: tip.height});
+const computePlan = (
+  store: BlockStore,
+  networkTip: bigint | null,
+): SyncPlan => {
+  const prefixHeight = completePrefixHeight(store);
+  const complete = prefixHeight === null ? 0 : Number(prefixHeight + 1n);
+  const nextHeight = prefixHeight === null ? 0n : prefixHeight + 1n;
+  const target = heavier(store.getTip()?.height, networkTip);
+  if (target === null) {
+    return {
+      ...emptyPlan(),
+      complete,
+      nextHeight: complete === 0 ? 0n : nextHeight,
+    };
   }
 
-  const span = Number(tip.height + 1n);
-  const missing = span - complete;
+  const caughtUp = prefixHeight !== null && prefixHeight >= target;
+  const missing = caughtUp ? 0 : Number(target + 1n) - complete;
+  const span = Number(target + 1n);
   const percent = span > 0 ? Math.floor((complete * 100) / span) : 0;
   return {
-    tipHeight: tip.height,
+    tipHeight: target,
     complete,
     missing,
-    gaps: ranges.length,
-    firstMissing: state.firstMissing,
-    ranges,
-    percent,
+    nextHeight: caughtUp ? null : nextHeight,
+    prefixHeight,
+    range: caughtUp ? null : {start: nextHeight, end: target},
+    percent: caughtUp ? 100 : percent,
   };
 };
 
-/** Walk `0 .. tip` and coalesce incomplete heights into fetch ranges. */
-export const planSync = (store: BlockStore): SyncPlan => {
+/**
+ * Drop any canonical suffix above the complete prefix from height 0.
+ * Returns true when a suffix was removed.
+ */
+export const ensurePrefix = (store: BlockStore): boolean => {
+  const prefixHeight = completePrefixHeight(store);
+  const highest = store.getHighestCanonicalHeight();
+  if (highest === undefined) {
+    if (store.getTip()) {
+      store.truncateAfter(null);
+      return true;
+    }
+    return false;
+  }
+  if (prefixHeight !== null && highest <= prefixHeight) return false;
+  log.debug(
+    `truncating chain after #${prefixHeight ?? 'none'} ` +
+      `(highest canonical #${highest})`,
+  );
+  store.truncateAfter(prefixHeight);
+  return true;
+};
+
+/** Walk the complete prefix from 0 and plan the forward fetch window. */
+export const planSync = (
+  store: BlockStore,
+  networkTip: bigint | null = store.getHeardTip(),
+): SyncPlan => {
+  const target = heavier(store.getTip()?.height, networkTip);
+  const key = target === null ? 'none' : target.toString();
   const hit = cached.get(store);
-  if (hit && hit.revision === store.revision) return hit.plan;
-  const plan = computePlan(store);
-  cached.set(store, {revision: store.revision, plan});
+  if (hit && hit.revision === store.revision && hit.target === key) {
+    return hit.plan;
+  }
+  const plan = computePlan(store, networkTip);
+  cached.set(store, {revision: store.revision, target: key, plan});
   return plan;
 };
