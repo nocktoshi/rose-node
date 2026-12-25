@@ -31,13 +31,18 @@ const MIN_RANGE = 1;
 const RANGE_TIMEOUT_MS = 45_000;
 const SINGLE_TIMEOUT_MS = 12_000;
 const RANGE_HEDGE_MS = 40_000;
+const FRONTIER_HEDGE_MS = 10_000;
 const UNPROVEN_RANGE_TIMEOUT_MS = 30_000;
+const FRONTIER_UNPROVEN_TIMEOUT_MS = 12_000;
 const UNPROVEN_SINGLE_TIMEOUT_MS = 8_000;
 const SINGLE_CONCURRENCY = 4;
 const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 4;
+const LOOKAHEAD_PEER_CAP = 3;
 const MAX_PEER_ATTEMPTS = 8;
+const FRONTIER_PEER_RACE = 3;
 const MAX_OUTBOUND_FETCHES = 8;
+const FRONTIER_RESERVED_FETCHES = 2;
 const BUFFER_BLOCKS = 1024;
 const MAX_FETCH_RETRIES = 4;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
@@ -289,17 +294,22 @@ export const peerRangeFetcher = (
   const frontierWaiters: (() => void)[] = [];
   const outboundWaiters: (() => void)[] = [];
 
+  const isFrontier = (start?: bigint): boolean =>
+    start !== undefined && start < commitAt + BigInt(MAX_RANGE);
+
   const acquireOutbound = async (
     reqSignal?: AbortSignal,
     start?: bigint,
   ): Promise<void> => {
     throwIfAborted(reqSignal);
-    if (outbound < MAX_OUTBOUND_FETCHES) {
+    const frontier = isFrontier(start);
+    const cap = frontier
+      ? MAX_OUTBOUND_FETCHES
+      : MAX_OUTBOUND_FETCHES - FRONTIER_RESERVED_FETCHES;
+    if (outbound < cap) {
       outbound += 1;
       return;
     }
-    const frontier =
-      start !== undefined && start < commitAt + BigInt(MAX_RANGE);
     await new Promise<void>((resolve, reject) => {
       const wake = (): void => {
         reqSignal?.removeEventListener('abort', onAbort);
@@ -364,6 +374,20 @@ export const peerRangeFetcher = (
     });
   };
 
+  const peersForFetch = (start: bigint, peers: readonly PeerId[]): PeerId[] => {
+    const ordered = orderedPeers(peers);
+    if (!isFrontier(start)) {
+      const open = ordered.filter(
+        peer => (inflight.get(peerKey(peer)) ?? 0) < LOOKAHEAD_PEER_CAP,
+      );
+      return (open.length > 0 ? open : ordered).slice(0, MAX_PEER_ATTEMPTS);
+    }
+    const proven = ordered.filter(
+      peer => (successes.get(peerKey(peer)) ?? 0) > 0,
+    );
+    return (proven.length > 0 ? proven : ordered).slice(0, MAX_PEER_ATTEMPTS);
+  };
+
   const fetchAcrossPeers = async (
     start: bigint,
     len: number,
@@ -375,30 +399,34 @@ export const peerRangeFetcher = (
     if (peers.length === 0) throw new Error('no connected peers');
     await acquireOutbound(reqSignal, start);
     try {
-      let lastError: unknown;
-      for (const peer of orderedPeers(peers).slice(0, MAX_PEER_ATTEMPTS)) {
-        throwIfAborted(reqSignal);
+      const candidates = peersForFetch(start, peers);
+      const timeoutFor = (key: string): number => {
+        const proven = (successes.get(key) ?? 0) > 0;
+        if (len === 1) {
+          return proven ? SINGLE_TIMEOUT_MS : UNPROVEN_SINGLE_TIMEOUT_MS;
+        }
+        if (proven) return RANGE_TIMEOUT_MS;
+        return isFrontier(start)
+          ? FRONTIER_UNPROVEN_TIMEOUT_MS
+          : UNPROVEN_RANGE_TIMEOUT_MS;
+      };
+
+      const tryPeer = async (
+        peer: PeerId,
+        peerSignal?: AbortSignal,
+      ): Promise<FetchedBlock[]> => {
         const key = peerKey(peer);
         const peerTag = shortId(key);
         const t0 = Date.now();
         bump(inflight, key, 1);
         try {
-          const proven = (successes.get(key) ?? 0) > 0;
-          const timeoutMs =
-            len === 1
-              ? proven
-                ? SINGLE_TIMEOUT_MS
-                : UNPROVEN_SINGLE_TIMEOUT_MS
-              : proven
-                ? RANGE_TIMEOUT_MS
-                : UNPROVEN_RANGE_TIMEOUT_MS;
           const blocks = await fetchFromPeer(
             node,
             peer,
             start,
             len,
-            reqSignal,
-            timeoutMs,
+            peerSignal,
+            timeoutFor(key),
             onSent,
             onBlock,
           );
@@ -410,7 +438,6 @@ export const peerRangeFetcher = (
           );
           return blocks;
         } catch (err) {
-          lastError = err;
           log.debug(
             `${len === 1 ? 'single' : 'range'} #${start}+${len} from ${peerTag} failed: ${String(err)}`,
           );
@@ -420,7 +447,7 @@ export const peerRangeFetcher = (
             }
             throw err;
           }
-          if (reqSignal?.aborted || abortedError(err)) {
+          if (peerSignal?.aborted || abortedError(err)) {
             throw err;
           }
           if (transportFailed(err) || peerRefused(err)) {
@@ -430,8 +457,41 @@ export const peerRangeFetcher = (
               transportFailed(err) ? 'transport failure' : 'refusal',
             );
           }
+          throw err;
         } finally {
           bump(inflight, key, -1);
+        }
+      };
+
+      let lastError: unknown;
+      let remaining = candidates;
+      if (isFrontier(start) && len > 1 && candidates.length > 1) {
+        const racers = candidates.slice(0, FRONTIER_PEER_RACE);
+        remaining = candidates.slice(FRONTIER_PEER_RACE);
+        const raceAc = new AbortController();
+        const raceSignal = mergeSignals(reqSignal, raceAc.signal);
+        try {
+          const blocks = await Promise.any(
+            racers.map(peer => tryPeer(peer, raceSignal)),
+          );
+          raceAc.abort(HEDGE_ABORT);
+          return blocks;
+        } catch (err) {
+          lastError =
+            err instanceof AggregateError ? (err.errors[0] ?? err) : err;
+          if (reqSignal?.aborted) throw lastError;
+        }
+      }
+
+      for (const peer of remaining) {
+        throwIfAborted(reqSignal);
+        try {
+          return await tryPeer(peer, reqSignal);
+        } catch (err) {
+          lastError = err;
+          if (hedgedAway(err) || reqSignal?.aborted || abortedError(err)) {
+            throw err;
+          }
         }
       }
       throw lastError instanceof Error
@@ -491,9 +551,11 @@ export const peerRangeFetcher = (
     const hedgeWait = new Promise<'hedge'>(resolve => {
       resolveHedge = resolve;
     });
+    const coversFrontier = start <= commitAt && commitAt < start + BigInt(len);
+    const hedgeMs = coversFrontier ? FRONTIER_HEDGE_MS : RANGE_HEDGE_MS;
     const armHedge = (): void => {
       if (hedgeTimer !== undefined) return;
-      hedgeTimer = setTimeout(() => resolveHedge?.('hedge'), RANGE_HEDGE_MS);
+      hedgeTimer = setTimeout(() => resolveHedge?.('hedge'), hedgeMs);
     };
 
     const rangeP = fetchAcrossPeers(
@@ -529,9 +591,9 @@ export const peerRangeFetcher = (
       if (hedgeTimer) clearTimeout(hedgeTimer);
       if (first.kind === 'range') return first.blocks;
 
-      // Hedge only the commit frontier. Later ranges can finish on their own
-      // timeout; flooding singles behind a stuck prefix stalls height 0.
-      if (start !== commitAt) {
+      // Hedge only the chunk that contains the commit frontier. Later ranges
+      // can finish on their own timeout.
+      if (!coversFrontier) {
         const blocks = await rangeP;
         return blocks;
       }
