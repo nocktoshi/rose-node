@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {indexPageTransactions} from '../src/consensus/tx/decode.js';
+import {peerTraffic, resetPeerStats} from '../src/network/peer-stats.js';
 import {ensurePrefix, planSync} from '../src/node/plan.js';
 import {
   syncOnce,
@@ -158,6 +159,7 @@ describe('syncOnce', () => {
     store = BlockStore.open(dir);
   });
   afterEach(async () => {
+    resetPeerStats();
     await store.close();
     rmSync(dir, {recursive: true, force: true});
   });
@@ -174,6 +176,19 @@ describe('syncOnce', () => {
     }
     expect(store.getTip()?.height).toBe(5n);
     expect(planSync(store, 5n).missing).toBe(0);
+  });
+
+  it('counts synced blocks against the peer that sent them', async () => {
+    const fetch: SyncFetcher = async (start, len) => {
+      const blocks = await chainFetcher()(start, len);
+      return blocks.map(block => ({...block, peerId: 'peer-sync'}));
+    };
+    const res = await syncOnce(store, fetch, {
+      concurrency: 2,
+      ...target5,
+    });
+    expect(res.stopped).toBe('caught up');
+    expect(peerTraffic('peer-sync').blocks).toBe(6);
   });
 
   it('resumes after a partial run and skips complete heights', async () => {

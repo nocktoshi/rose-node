@@ -17,6 +17,7 @@ import {
   type Swarm,
 } from '../network/index.js';
 import type {ResponseEnvelope} from '../network/messages.js';
+import {blockPropagationMs, notePeerBlock} from '../network/peer-stats.js';
 import type {Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
@@ -61,6 +62,7 @@ export interface FetchedBlock {
   readonly body: Uint8Array;
   readonly txs: readonly FetchedTx[];
   readonly decoded?: readonly (DecodedTx | null)[];
+  readonly peerId?: string;
 }
 
 const blockHeight = (block: FetchedBlock): bigint => {
@@ -134,6 +136,7 @@ const yieldLoop = (): Promise<void> =>
 const blocksFromEnvelope = (
   envelope: ResponseEnvelope | undefined,
   start: bigint,
+  peerId: string,
 ): FetchedBlock[] => {
   if (!envelope) return [];
   if (envelope.kind === 'HeardBlockRangeWithTxs' && envelope.rangeBlocks) {
@@ -142,6 +145,7 @@ const blocksFromEnvelope = (
       page: null,
       body: block.blockMessage,
       txs: block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
+      peerId,
     }));
   }
   if (envelope.kind === 'HeardBlockWithTxs' || envelope.kind === 'HeardBlock') {
@@ -154,10 +158,16 @@ const blocksFromEnvelope = (
           txId: tx.txId,
           body: tx.message,
         })),
+        peerId,
       },
     ];
   }
   return [];
+};
+
+const noteFetchedPeerBlock = (block: FetchedBlock, page: Page): void => {
+  if (!block.peerId) return;
+  notePeerBlock(block.peerId, blockPropagationMs(page.timestamp));
 };
 
 const fetchFromPeer = async (
@@ -191,7 +201,7 @@ const fetchFromPeer = async (
     throw new Error(`range #${start}+${len} ${reason}`);
   }
   await yieldLoop();
-  const blocks = blocksFromEnvelope(item.envelope, start);
+  const blocks = blocksFromEnvelope(item.envelope, start, peer.toString());
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
@@ -764,8 +774,12 @@ const runPipeline = async (
 
   const noteBlock = (block: FetchedBlock): void => {
     const key = blockHeight(block).toString();
-    if (block.page) have.set(key, block);
-    else raw.set(key, block);
+    if (block.page) {
+      have.set(key, block);
+      noteFetchedPeerBlock(block, block.page);
+    } else {
+      raw.set(key, block);
+    }
     wake?.();
   };
 
@@ -823,12 +837,14 @@ const runPipeline = async (
           }
           for (const [i, block] of batch.entries()) {
             const ready = processed[i]!;
+            noteFetchedPeerBlock(block, ready.page);
             have.set(blockHeight(block).toString(), {
               height: blockHeight(block),
               page: ready.page,
               body: block.body,
               txs: block.txs,
               decoded: ready.decoded,
+              peerId: block.peerId,
             });
           }
         })
