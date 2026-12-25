@@ -223,6 +223,8 @@ const decodeHeader = (s: StoredHeader): Header => ({
 export class BlockStore {
   /** Next mempool insertion sequence (for FIFO eviction). */
   private nextTxSeq = 0;
+  /** Reverse index so confirming a tx does not scan the whole mempool order. */
+  private readonly txSeqById = new Map<string, number>();
   /** Bumped on index writes so sync planning can reuse a cached walk. */
   private rev = 0;
 
@@ -291,6 +293,10 @@ export class BlockStore {
     );
     const highest = [...txOrder.getKeys({reverse: true, limit: 1})][0];
     store.nextTxSeq = (highest ?? -1) + 1;
+    for (const seq of txOrder.getKeys()) {
+      const txId = txOrder.get(seq);
+      if (txId !== undefined) store.txSeqById.set(txId, seq);
+    }
     return store;
   }
 
@@ -415,6 +421,7 @@ export class BlockStore {
       void this.txs.put(txId, body);
       void this.txOrder.put(seq, txId);
     });
+    this.txSeqById.set(txId, seq);
     this.evictTxs();
     this.bump();
     return true;
@@ -441,11 +448,10 @@ export class BlockStore {
 
   /** Keep a confirmed transaction even when the mempool is over its cap. */
   protectTx(txId: string): void {
-    for (const seq of this.txOrder.getKeys()) {
-      if (this.txOrder.get(seq) !== txId) continue;
-      void this.txOrder.remove(seq);
-      return;
-    }
+    const seq = this.txSeqById.get(txId);
+    if (seq === undefined) return;
+    void this.txOrder.remove(seq);
+    this.txSeqById.delete(txId);
   }
 
   /** Drop oldest unconfirmed transactions until the mempool is within its cap. */
@@ -457,12 +463,14 @@ export class BlockStore {
       const txId = this.txOrder.get(oldestSeq);
       if (txId !== undefined && this.txBlocks.get(txId) !== undefined) {
         void this.txOrder.remove(oldestSeq);
+        this.txSeqById.delete(txId);
         continue;
       }
       this.env.transactionSync(() => {
         if (txId !== undefined) void this.txs.remove(txId);
         void this.txOrder.remove(oldestSeq);
       });
+      if (txId !== undefined) this.txSeqById.delete(txId);
       this.bump();
     }
   }

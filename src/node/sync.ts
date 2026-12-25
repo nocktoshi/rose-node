@@ -607,8 +607,8 @@ const commitChunk = async (
     if (block.txs.length > 0) store.putTxs(block.txs);
     indexPageTransactions(store, block.page);
     onBlock?.(block.page);
+    await yieldLoop();
   }
-  await yieldLoop();
   const last = ordered[ordered.length - 1]!;
   store.setTip({
     blockId: last.page.blockId,
