@@ -6,7 +6,7 @@
  *
  * Peer ids are their multihash bytes (libp2p `PeerId::to_bytes()` ==
  * `peerId.toMultihash().bytes`). The challenge is fed to {@link
- * ../pow/equix.ts solvePow}.
+ * ../pow/equix.ts solvePow}, which solves on a worker thread.
  */
 
 import type {PeerId} from '@libp2p/interface';

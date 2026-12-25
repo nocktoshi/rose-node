@@ -9,13 +9,26 @@ const challengeFor = (nonce: bigint): Uint8Array => {
 };
 
 describe('EquiX PoW (wasm)', () => {
-  it('solves a challenge and verifies the solution', () => {
-    const {pow, nonce} = solvePow(challengeFor);
+  it('solves a challenge and verifies the solution', async () => {
+    const {pow, nonce} = await solvePow(challengeFor);
     expect(pow).toHaveLength(16);
     expect(verifyEquix(challengeFor(nonce), pow)).toBe(true);
   });
 
   it('rejects a wrong solution', () => {
     expect(verifyEquix(challengeFor(0n), new Uint8Array(16))).toBe(false);
+  });
+
+  it('lets the event loop run while a proof is solved', async () => {
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 10);
+    try {
+      await solvePow(challengeFor);
+      expect(ticks).toBeGreaterThan(0);
+    } finally {
+      clearInterval(timer);
+    }
   });
 });

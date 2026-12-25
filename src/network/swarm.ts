@@ -59,8 +59,6 @@ export const createSwarm = async (opts: SwarmOptions = {}) => {
       ping: ping(),
       dht: kadDHT({
         protocol: PROTOCOL.kad,
-        // We index rather than serve records; run as a DHT client.
-        clientMode: true,
       }),
     },
   });

@@ -67,7 +67,29 @@ const envelopeToMap = (env: ResponseEnvelope): Map<string, unknown> => {
   if (env.unincludedTxIds !== undefined) {
     m.set('unincluded_tx_ids', env.unincludedTxIds);
   }
-  if (env.rangeBlocks !== undefined) m.set('range_blocks', env.rangeBlocks);
+  if (env.rangeBlocks !== undefined) {
+    m.set(
+      'range_blocks',
+      env.rangeBlocks.map(
+        block =>
+          new Map<string, unknown>([
+            ['block_id', block.blockId],
+            ['block_message', block.blockMessage],
+            [
+              'tx_envelopes',
+              block.txEnvelopes.map(
+                tx =>
+                  new Map<string, unknown>([
+                    ['tx_id', tx.txId],
+                    ['message', tx.message],
+                  ]),
+              ),
+            ],
+            ['unincluded_tx_ids', block.unincludedTxIds],
+          ]),
+      ),
+    );
+  }
   return m;
 };
 

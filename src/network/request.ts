@@ -106,7 +106,7 @@ export const sendBlockRequest = async (
   peerId: PeerId,
   message: Uint8Array,
 ): Promise<Uint8Array> => {
-  const {pow, nonce} = solvePow(n =>
+  const {pow, nonce} = await solvePow(n =>
     buildRequestChallenge(n, node.peerId, peerId, message),
   );
   const response: NockchainResponse = await sendRequest(node, peerId, {
@@ -135,7 +135,7 @@ export const sendBatchItems = async (
   timeoutMs = 12_000,
   signal?: AbortSignal,
 ): Promise<NockchainResponse> => {
-  const {pow, nonce} = solvePow(n =>
+  const {pow, nonce} = await solvePow(n =>
     buildBatchChallenge(n, node.peerId, peerId, items),
   );
   reqResStats.gen2Sent += 1;
@@ -170,7 +170,7 @@ export const sendAuthenticatedGossip = async (
   peerId: PeerId,
   message: Uint8Array,
 ): Promise<void> => {
-  const {pow, nonce} = solvePow(n =>
+  const {pow, nonce} = await solvePow(n =>
     buildGossipChallenge(n, node.peerId, peerId, message),
   );
   await sendRequest(

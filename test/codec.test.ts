@@ -175,6 +175,35 @@ for (const {gen, vectors} of suites) {
   });
 }
 
+describe('req-res CBOR codec — range envelope', () => {
+  it('round-trips HeardBlockRangeWithTxs with snake_case range blocks', () => {
+    const response = {
+      kind: 'BatchResult' as const,
+      results: [
+        {
+          itemId: 1,
+          status: 'Result' as const,
+          envelope: {
+            kind: 'HeardBlockRangeWithTxs' as const,
+            blockId: null,
+            txId: null,
+            message: new Uint8Array(),
+            rangeBlocks: [
+              {
+                blockId: 'block-a',
+                blockMessage: Uint8Array.from([1, 2, 3]),
+                txEnvelopes: [{txId: 'tx-a', message: Uint8Array.from([4, 5])}],
+                unincludedTxIds: ['tx-b'],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expect(decodeResponse(encodeResponse(response))).toEqual(response);
+  });
+});
+
 describe('req-res CBOR codec — large nonce', () => {
   it('round-trips a u64 nonce above MAX_SAFE_INTEGER', () => {
     const req: NockchainRequest = {

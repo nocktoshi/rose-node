@@ -23,6 +23,13 @@ export {reseedSwarmWhenEmpty, reseedWhenEmpty} from './maintain.js';
 export type {PeerReseeder, ReseedEmptyDeps} from './maintain.js';
 export {registerReqRes, sendRequest} from './reqres.js';
 export type {PeerContext, ReqResHandlers} from './reqres.js';
+export {
+  DataRequest,
+  dataRequestFromNoun,
+  nounToDataRequest,
+  servePeerRequest,
+} from './serve.js';
+export type {DataRequestNoun} from './serve.js';
 export {buildRequestChallenge} from './pow.js';
 export {
   blockByHeightMessage,

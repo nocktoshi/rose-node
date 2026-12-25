@@ -17,6 +17,7 @@
 import type {Connection, PeerId, Stream} from '@libp2p/interface';
 import type {Multiaddr} from '@multiformats/multiaddr';
 import type {Uint8ArrayList} from 'uint8arraylist';
+import {verifyEquix} from '../pow/equix.js';
 import {
   decodeRequest,
   decodeResponse,
@@ -24,6 +25,11 @@ import {
   encodeResponse,
 } from './codec.js';
 import type {NockchainRequest, NockchainResponse} from './messages.js';
+import {
+  buildBatchChallenge,
+  buildGossipChallenge,
+  buildRequestChallenge,
+} from './pow.js';
 import {
   isTimeoutError,
   notePeerBytes,
@@ -46,8 +52,8 @@ export interface ReqResHandlers {
   /** Called with the jammed-noun payload of an inbound Gossip. */
   onGossip?: (message: Uint8Array, ctx: PeerContext) => void | Promise<void>;
   /**
-   * Optionally serve inbound Request/BatchRequest. When absent we reply
-   * `Ack{acked:false}` — this node indexes the tip rather than serving history.
+   * Serve inbound Request/BatchRequest. Gen2 peers require a `BatchResult`;
+   * an `Ack` is treated as a protocol fault and the connection is cooled down.
    */
   onRequest?: (
     req: NockchainRequest,
@@ -87,11 +93,71 @@ const writeFrame = async (stream: Stream, bytes: Uint8Array): Promise<void> => {
   await stream.close();
 };
 
+const inboundPowOk = (
+  req: NockchainRequest,
+  local: PeerId,
+  remote: PeerId,
+): boolean => {
+  switch (req.kind) {
+    case 'Gossip':
+      return true;
+    case 'Request':
+      return verifyEquix(
+        buildRequestChallenge(req.nonce, remote, local, req.message),
+        req.pow,
+      );
+    case 'BatchRequest':
+      return verifyEquix(
+        buildBatchChallenge(req.nonce, remote, local, req.items),
+        req.pow,
+      );
+    case 'AuthenticatedGossip':
+      return verifyEquix(
+        buildGossipChallenge(req.nonce, remote, local, req.message),
+        req.pow,
+      );
+  }
+};
+
+const unanswered = (req: NockchainRequest): NockchainResponse => {
+  if (req.kind === 'BatchRequest') {
+    return {
+      kind: 'BatchResult',
+      results: req.items.map(item => ({
+        itemId: item.itemId,
+        status: 'NotFound' as const,
+      })),
+    };
+  }
+  return {kind: 'Ack', acked: true};
+};
+
+const badPow = (req: NockchainRequest): NockchainResponse => {
+  if (req.kind === 'BatchRequest') {
+    return {
+      kind: 'BatchResult',
+      results: req.items.map(item => ({
+        itemId: item.itemId,
+        status: 'Error' as const,
+        error: 'InvalidPow' as const,
+      })),
+    };
+  }
+  return {kind: 'Ack', acked: false};
+};
+
 const routeRequest = async (
   req: NockchainRequest,
   ctx: PeerContext,
   handlers: ReqResHandlers,
+  local: PeerId,
 ): Promise<NockchainResponse> => {
+  if (!inboundPowOk(req, local, ctx.peerId)) {
+    log.debug(
+      `inbound ${req.kind} from ${shortId(ctx.peerId.toString())} rejected: bad pow`,
+    );
+    return badPow(req);
+  }
   switch (req.kind) {
     case 'Gossip':
     case 'AuthenticatedGossip':
@@ -102,7 +168,7 @@ const routeRequest = async (
       reqResStats.received += 1;
       log.debug(`inbound ${req.kind} from ${shortId(ctx.peerId.toString())}`);
       if (handlers.onRequest) return handlers.onRequest(req, ctx);
-      return {kind: 'Ack', acked: false};
+      return unanswered(req);
   }
 };
 
@@ -110,6 +176,7 @@ const handleInbound = async (
   stream: Stream,
   connection: Connection,
   handlers: ReqResHandlers,
+  local: PeerId,
 ): Promise<void> => {
   const ctx: PeerContext = {
     peerId: connection.remotePeer,
@@ -118,7 +185,12 @@ const handleInbound = async (
   try {
     const reqBytes = await readToEnd(stream, FRAME_MAX_BYTES);
     notePeerProtocol(ctx.peerId.toString(), ctx.protocol);
-    const response = await routeRequest(decodeRequest(reqBytes), ctx, handlers);
+    const response = await routeRequest(
+      decodeRequest(reqBytes),
+      ctx,
+      handlers,
+      local,
+    );
     const responseBytes = encodeResponse(response);
     await writeFrame(stream, responseBytes);
     notePeerBytes(
@@ -140,7 +212,7 @@ export const registerReqRes = async (
   handlers: ReqResHandlers = {},
 ): Promise<void> => {
   await node.handle([...REQ_RES_PROTOCOLS], (stream, connection) => {
-    void handleInbound(stream, connection, handlers);
+    void handleInbound(stream, connection, handlers, node.peerId);
   });
 };
 

@@ -16,6 +16,7 @@ import {
   registerReqRes,
   reseedSwarmWhenEmpty,
   resolveBootstrap,
+  servePeerRequest,
   type PeerReseeder,
   type Swarm,
 } from '../network/index.js';
@@ -82,6 +83,7 @@ export const createRoseNode = async (
 
   await registerReqRes(swarm, {
     onGossip: (message, ctx) => follower.handleGossip(message, ctx),
+    onRequest: req => servePeerRequest(store, req),
   });
 
   const bootstrap = config.bootstrap ?? MAINNET_BACKBONE_NODES;
