@@ -18,26 +18,27 @@ import {
 } from '../network/index.js';
 import {blockPropagationMs, notePeerBlock} from '../network/peer-stats.js';
 import type {ResponseEnvelope} from '../network/messages.js';
-import {parseHeardBlock, type Page} from '../primitives/index.js';
+import type {Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
+import {parseHeardBlocks} from './parse.js';
 import {ensurePrefix, planSync, type SyncPlan} from './plan.js';
 
 export {ensurePrefix, planSync} from './plan.js';
 export type {SyncPlan, SyncRange} from './plan.js';
 
-const MAX_RANGE = 32;
+const MAX_RANGE = 64;
 const MIN_RANGE = 1;
 const RANGE_TIMEOUT_MS = 45_000;
 const SINGLE_TIMEOUT_MS = 12_000;
-const RANGE_HEDGE_MS = 20_000;
+const RANGE_HEDGE_MS = 40_000;
 const UNPROVEN_RANGE_TIMEOUT_MS = 30_000;
 const UNPROVEN_SINGLE_TIMEOUT_MS = 8_000;
-const SINGLE_CONCURRENCY = 2;
+const SINGLE_CONCURRENCY = 4;
 const IDLE_WAIT_MS = 250;
-const PEER_INFLIGHT_CAP = 2;
+const PEER_INFLIGHT_CAP = 4;
 const MAX_PEER_ATTEMPTS = 8;
-const MAX_OUTBOUND_FETCHES = 4;
+const MAX_OUTBOUND_FETCHES = 8;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
 const HEDGE_ABORT = new Error('hedged');
@@ -115,40 +116,31 @@ const yieldLoop = (): Promise<void> =>
     setImmediate(resolve);
   });
 
-const heardBlock = (
-  message: Uint8Array,
-  txs: readonly FetchedTx[],
-): FetchedBlock => ({
-  page: parseHeardBlock(message),
-  body: message,
-  txs,
-});
-
 const blocksFromEnvelope = async (
   envelope: ResponseEnvelope | undefined,
   onBlock?: (block: FetchedBlock) => void,
 ): Promise<FetchedBlock[]> => {
   if (!envelope) return [];
   if (envelope.kind === 'HeardBlockRangeWithTxs' && envelope.rangeBlocks) {
-    const blocks: FetchedBlock[] = [];
-    for (const block of envelope.rangeBlocks) {
-      const fetched = heardBlock(
-        block.blockMessage,
-        block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
-      );
-      blocks.push(fetched);
-      await yieldLoop();
-    }
-    return blocks;
+    const pages = await parseHeardBlocks(
+      envelope.rangeBlocks.map(block => block.blockMessage),
+    );
+    return envelope.rangeBlocks.map((block, i) => ({
+      page: pages[i]!,
+      body: block.blockMessage,
+      txs: block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
+    }));
   }
   if (envelope.kind === 'HeardBlockWithTxs' || envelope.kind === 'HeardBlock') {
-    const fetched = heardBlock(
-      envelope.message,
-      (envelope.txEnvelopes ?? []).map(tx => ({
+    const [page] = await parseHeardBlocks([envelope.message]);
+    const fetched: FetchedBlock = {
+      page: page!,
+      body: envelope.message,
+      txs: (envelope.txEnvelopes ?? []).map(tx => ({
         txId: tx.txId,
         body: tx.message,
       })),
-    );
+    };
     onBlock?.(fetched);
     return [fetched];
   }
@@ -190,8 +182,13 @@ const fetchFromPeer = async (
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
+  if (blocks.length > len) {
+    throw new Error(`range #${start}+${len} long ${blocks.length}`);
+  }
   if (blocks.length !== len) {
-    throw new Error(`range #${start}+${len} short ${blocks.length}`);
+    log.debug(
+      `range #${start}+${len} short ${blocks.length}; keeping the prefix`,
+    );
   }
   for (const block of blocks) {
     notePeerBlock(peer.toString(), blockPropagationMs(block.page.timestamp));
@@ -610,12 +607,8 @@ const commitChunk = async (
     if (block.txs.length > 0) store.putTxs(block.txs);
     indexPageTransactions(store, block.page);
     onBlock?.(block.page);
-    if (block.page.height % 8n === 7n) {
-      await new Promise<void>(resolve => {
-        setImmediate(resolve);
-      });
-    }
   }
+  await yieldLoop();
   const last = ordered[ordered.length - 1]!;
   store.setTip({
     blockId: last.page.blockId,
@@ -652,7 +645,7 @@ const runPipeline = async (
     MAX_RANGE,
     Math.max(MIN_RANGE, options.rangeLen ?? MAX_RANGE),
   );
-  const concurrency = Math.max(1, options.concurrency ?? 4);
+  const concurrency = Math.max(1, options.concurrency ?? 8);
   let pending = chunksOf(plan, rangeLen);
   if (options.maxBlocks !== undefined) {
     let budget = options.maxBlocks;
@@ -729,6 +722,12 @@ const runPipeline = async (
     const task = fetchRange(chunk.start, chunk.len, noteBlock)
       .then(blocks => {
         for (const block of blocks) noteBlock(block);
+        if (blocks.length > 0 && blocks.length < chunk.len) {
+          pending.unshift({
+            start: chunk.start + BigInt(blocks.length),
+            len: chunk.len - blocks.length,
+          });
+        }
         return drainCommits();
       })
       .catch((err: unknown) => {
@@ -752,13 +751,10 @@ const runPipeline = async (
     !aborted(options.signal) &&
     !commitError
   ) {
-    // Prefetch only on a completed 32-block boundary. While the frontier
-    // window is still filling, 3.7MB lookahead parses stall commits.
-    const launchLimit =
-      stored > 0 && commitAt % BigInt(rangeLen) === 0n
-        ? Math.min(concurrency, 2)
-        : 1;
-    while (pending.length > 0 && inflight.size < launchLimit) {
+    const horizon = commitAt + BigInt(concurrency * rangeLen);
+    while (pending.length > 0 && inflight.size < concurrency) {
+      const upcoming = pending[0];
+      if (!upcoming || upcoming.start >= horizon) break;
       const next = pending.shift();
       if (!next) break;
       const want = Math.min(
@@ -778,16 +774,15 @@ const runPipeline = async (
     if (commitError) return {stored, stopped: commitError};
 
     if (plan.range && commitAt > plan.range.end) break;
-    if (
-      inflight.size === 0 &&
-      pending.length === 0 &&
-      !have.has(commitAt.toString())
-    ) {
-      if (stopped.startsWith('fetch failed')) return {stored, stopped};
-      return {
-        stored,
-        stopped: `missing #${commitAt} after fetch`,
-      };
+    if (inflight.size === 0 && !have.has(commitAt.toString())) {
+      const nextStart = pending[0]?.start;
+      if (nextStart === undefined || nextStart > commitAt) {
+        if (stopped.startsWith('fetch failed')) return {stored, stopped};
+        return {
+          stored,
+          stopped: `missing #${commitAt} after fetch`,
+        };
+      }
     }
     if (inflight.size === 0 && pending.length === 0 && have.size === 0) break;
     await Promise.race([

@@ -42,8 +42,8 @@ interface PoolWorker {
 const require = createRequire(import.meta.url);
 const equix = require('../../equix-wasm/pkg/equix_wasm.js') as EquixModule;
 
-/** One solver thread keeps EquiX off the event loop without oversubscribing CPU. */
-const POOL_SIZE = 1;
+/** Two solver threads keep concurrent range requests from queueing on EquiX. */
+const POOL_SIZE = 2;
 
 const workers: PoolWorker[] = [];
 const waiting: PendingSolve[] = [];

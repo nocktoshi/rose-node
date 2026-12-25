@@ -376,7 +376,7 @@ const runStart = async (): Promise<void> => {
     onPlan: () => {
       refreshProgress();
     },
-    concurrency: 4,
+    concurrency: 8,
     targetHeight: () => node.follower.networkTipHeight,
   });
 

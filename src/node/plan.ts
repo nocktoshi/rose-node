@@ -36,6 +36,8 @@ const cached = new WeakMap<
   {revision: number; target: string; plan: SyncPlan}
 >();
 
+const prefixCached = new WeakMap<BlockStore, bigint | null>();
+
 export const heightComplete = (store: BlockStore, height: bigint): boolean => {
   const blockId = store.getCanonicalId(height);
   if (!blockId) return false;
@@ -49,9 +51,20 @@ export const heightComplete = (store: BlockStore, height: bigint): boolean => {
 
 /** Last complete height in the prefix from 0, or null when height 0 is missing. */
 export const completePrefixHeight = (store: BlockStore): bigint | null => {
+  const cachedHeight = prefixCached.get(store);
   let height = 0n;
+  if (
+    cachedHeight !== undefined &&
+    cachedHeight !== null &&
+    heightComplete(store, 0n) &&
+    heightComplete(store, cachedHeight)
+  ) {
+    height = cachedHeight + 1n;
+  }
   while (heightComplete(store, height)) height += 1n;
-  return height === 0n ? null : height - 1n;
+  const prefix = height === 0n ? null : height - 1n;
+  prefixCached.set(store, prefix);
+  return prefix;
 };
 
 const heavier = (

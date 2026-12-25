@@ -327,6 +327,20 @@ describe('syncOnce', () => {
     expect(planSync(store, 5n).missing).toBe(0);
   });
 
+  it('keeps a short range prefix and fetches the missing suffix', async () => {
+    const fetch: SyncFetcher = async (start, len) => {
+      const blocks = await chainFetcher()(start, len);
+      return start === 0n && len > 2 ? blocks.slice(0, 2) : blocks;
+    };
+    const res = await syncOnce(store, fetch, {
+      concurrency: 1,
+      rangeLen: 4,
+      ...target5,
+    });
+    expect(res.stopped).toBe('caught up');
+    expect(planSync(store, 5n).missing).toBe(0);
+  });
+
   it('does not let a failed peer block the others', async () => {
     let calls = 0;
     const fetch: SyncFetcher = async (start, len) => {
