@@ -9,19 +9,18 @@
 
 import type {PeerId} from '@libp2p/interface';
 import {indexChainState} from '../consensus/chain-state.js';
-import {indexPageTransactions} from '../consensus/tx/decode.js';
+import {indexPageTransactions, type DecodedTx} from '../consensus/tx/decode.js';
 import {
   blockRangeWithTxsMessage,
   blockWithTxsByHeightMessage,
   sendBatchItems,
   type Swarm,
 } from '../network/index.js';
-import {blockPropagationMs, notePeerBlock} from '../network/peer-stats.js';
 import type {ResponseEnvelope} from '../network/messages.js';
 import type {Page} from '../primitives/index.js';
 import type {BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
-import {parseHeardBlocks} from './parse.js';
+import {processFetchedBlocks} from './parse.js';
 import {ensurePrefix, planSync, type SyncPlan} from './plan.js';
 
 export {ensurePrefix, planSync} from './plan.js';
@@ -39,6 +38,8 @@ const IDLE_WAIT_MS = 250;
 const PEER_INFLIGHT_CAP = 4;
 const MAX_PEER_ATTEMPTS = 8;
 const MAX_OUTBOUND_FETCHES = 8;
+const BUFFER_BLOCKS = 1024;
+const MAX_FETCH_RETRIES = 4;
 const PEER_TIMEOUT_COOLDOWN_MS = 60_000;
 const PEER_BUSY_COOLDOWN_MS = 15_000;
 const HEDGE_ABORT = new Error('hedged');
@@ -49,10 +50,18 @@ export interface FetchedTx {
 }
 
 export interface FetchedBlock {
-  readonly page: Page;
+  readonly height?: bigint;
+  readonly page: Page | null;
   readonly body: Uint8Array;
   readonly txs: readonly FetchedTx[];
+  readonly decoded?: readonly (DecodedTx | null)[];
 }
+
+const blockHeight = (block: FetchedBlock): bigint => {
+  if (block.page) return block.page.height;
+  if (block.height !== undefined) return block.height;
+  throw new Error('fetched block is missing height');
+};
 
 export interface SyncChunk {
   readonly start: bigint;
@@ -116,33 +125,31 @@ const yieldLoop = (): Promise<void> =>
     setImmediate(resolve);
   });
 
-const blocksFromEnvelope = async (
+const blocksFromEnvelope = (
   envelope: ResponseEnvelope | undefined,
-  onBlock?: (block: FetchedBlock) => void,
-): Promise<FetchedBlock[]> => {
+  start: bigint,
+): FetchedBlock[] => {
   if (!envelope) return [];
   if (envelope.kind === 'HeardBlockRangeWithTxs' && envelope.rangeBlocks) {
-    const pages = await parseHeardBlocks(
-      envelope.rangeBlocks.map(block => block.blockMessage),
-    );
     return envelope.rangeBlocks.map((block, i) => ({
-      page: pages[i]!,
+      height: start + BigInt(i),
+      page: null,
       body: block.blockMessage,
       txs: block.txEnvelopes.map(tx => ({txId: tx.txId, body: tx.message})),
     }));
   }
   if (envelope.kind === 'HeardBlockWithTxs' || envelope.kind === 'HeardBlock') {
-    const [page] = await parseHeardBlocks([envelope.message]);
-    const fetched: FetchedBlock = {
-      page: page!,
-      body: envelope.message,
-      txs: (envelope.txEnvelopes ?? []).map(tx => ({
-        txId: tx.txId,
-        body: tx.message,
-      })),
-    };
-    onBlock?.(fetched);
-    return [fetched];
+    return [
+      {
+        height: start,
+        page: null,
+        body: envelope.message,
+        txs: (envelope.txEnvelopes ?? []).map(tx => ({
+          txId: tx.txId,
+          body: tx.message,
+        })),
+      },
+    ];
   }
   return [];
 };
@@ -178,7 +185,7 @@ const fetchFromPeer = async (
     throw new Error(`range #${start}+${len} ${reason}`);
   }
   await yieldLoop();
-  const blocks = await blocksFromEnvelope(item.envelope, onBlock);
+  const blocks = blocksFromEnvelope(item.envelope, start);
   if (blocks.length === 0) {
     throw new Error(`range #${start}+${len} empty`);
   }
@@ -190,9 +197,7 @@ const fetchFromPeer = async (
       `range #${start}+${len} short ${blocks.length}; keeping the prefix`,
     );
   }
-  for (const block of blocks) {
-    notePeerBlock(peer.toString(), blockPropagationMs(block.page.timestamp));
-  }
+  for (const block of blocks) onBlock?.(block);
   return blocks;
 };
 
@@ -213,8 +218,13 @@ const timedOut = (err: unknown): boolean => {
 };
 
 const abortedError = (err: unknown): boolean => {
+  if (timedOut(err)) return false;
   if (err instanceof Error && err.name === 'AbortError') return true;
-  return errorText(err).includes('operation was aborted');
+  const message = errorText(err);
+  return (
+    message.includes('operation was aborted') &&
+    !message.includes('aborted due to timeout')
+  );
 };
 
 /** Disconnects and truncated CBOR frames: retry another peer, skip by-height. */
@@ -560,27 +570,29 @@ const checkLinks = (
     return `height mismatch at #${chunk.start} (got ${blocks.length})`;
   }
   const ordered = [...blocks].sort((a, b) =>
-    a.page.height < b.page.height ? -1 : 1,
+    blockHeight(a) < blockHeight(b) ? -1 : 1,
   );
   for (let i = 0; i < ordered.length; i++) {
     const block = ordered[i]!;
+    const page = block.page;
     const height = chunk.start + BigInt(i);
-    if (block.page.height !== height) {
+    if (!page || page.height !== height) {
       return `height mismatch at #${height}`;
     }
-    const prev = i === 0 ? undefined : ordered[i - 1];
-    if (prev && block.page.parent !== prev.page.blockId) {
-      return `fork at #${height}: parent ${block.page.parent}`;
+    const prev = i === 0 ? undefined : ordered[i - 1]?.page;
+    if (prev && page.parent !== prev.blockId) {
+      return `fork at #${height}: parent ${page.parent}`;
     }
   }
-  const first = ordered[0]!;
+  const first = ordered[0]?.page;
+  if (!first) return `height mismatch at #${chunk.start}`;
   if (chunk.start > 0n) {
     const below = store.getBlockByHeight(chunk.start - 1n);
     if (!below) {
       return `missing parent height #${chunk.start - 1n}`;
     }
-    if (first.page.parent !== below.blockId) {
-      return `fork at #${chunk.start}: got ${first.page.blockId}, expected parent ${below.blockId}`;
+    if (first.parent !== below.blockId) {
+      return `fork at #${chunk.start}: got ${first.blockId}, expected parent ${below.blockId}`;
     }
   }
   return null;
@@ -595,25 +607,29 @@ const commitChunk = async (
   const reason = checkLinks(store, chunk, blocks);
   if (reason) return {stored: 0, error: reason};
   const ordered = [...blocks].sort((a, b) =>
-    a.page.height < b.page.height ? -1 : 1,
+    blockHeight(a) < blockHeight(b) ? -1 : 1,
   );
+  if (ordered.some(block => !block.page)) {
+    return {stored: 0, error: `unparsed block at #${chunk.start}`};
+  }
   const stored = store.putBlockRange(
-    ordered.map(block => ({page: block.page, body: block.body})),
+    ordered.map(block => ({page: block.page!, body: block.body})),
   );
   for (const block of ordered) {
-    if (!store.getCanonicalId(block.page.height)) {
-      store.setCanonical(block.page.height, block.page.blockId);
+    const page = block.page!;
+    if (!store.getCanonicalId(page.height)) {
+      store.setCanonical(page.height, page.blockId);
     }
     if (block.txs.length > 0) store.putTxs(block.txs);
-    indexPageTransactions(store, block.page);
-    onBlock?.(block.page);
+    indexPageTransactions(store, page, block.decoded);
+    onBlock?.(page);
     await yieldLoop();
   }
-  const last = ordered[ordered.length - 1]!;
+  const last = ordered[ordered.length - 1]!.page!;
   store.setTip({
-    blockId: last.page.blockId,
-    height: last.page.height,
-    accumulatedWork: last.page.accumulatedWork,
+    blockId: last.blockId,
+    height: last.height,
+    accumulatedWork: last.accumulatedWork,
   });
   return {stored, error: null};
 };
@@ -660,8 +676,11 @@ const runPipeline = async (
   }
 
   const have = new Map<string, FetchedBlock>();
+  const raw = new Map<string, FetchedBlock>();
   const inflight = new Map<string, Promise<void>>();
   const flying = new Set<string>();
+  const retries = new Map<string, number>();
+  let processing = 0;
   let stored = 0;
   let stopped = 'caught up';
   let commitAt = pending[0]?.start ?? 0n;
@@ -678,8 +697,50 @@ const runPipeline = async (
   armPulse();
 
   const noteBlock = (block: FetchedBlock): void => {
-    have.set(block.page.height.toString(), block);
+    const key = blockHeight(block).toString();
+    if (block.page) have.set(key, block);
+    else raw.set(key, block);
     wake?.();
+  };
+
+  const buffered = (): number => have.size + raw.size;
+
+  const pumpProcess = (): void => {
+    while (processing < 4 && raw.size > 0) {
+      const batch = [...raw.values()]
+        .sort((a, b) => (blockHeight(a) < blockHeight(b) ? -1 : 1))
+        .slice(0, MAX_RANGE);
+      for (const block of batch) raw.delete(blockHeight(block).toString());
+      processing += 1;
+      void processFetchedBlocks(
+        batch.map(block => ({
+          height: blockHeight(block),
+          body: block.body,
+          txs: block.txs,
+        })),
+      )
+        .then(processed => {
+          for (const [i, block] of batch.entries()) {
+            const ready = processed[i]!;
+            have.set(blockHeight(block).toString(), {
+              height: blockHeight(block),
+              page: ready.page,
+              body: block.body,
+              txs: block.txs,
+              decoded: ready.decoded,
+            });
+          }
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          commitError = `process failed: ${message}`;
+          stopped = commitError;
+        })
+        .finally(() => {
+          processing -= 1;
+          wake?.();
+        });
+    }
   };
 
   const drainCommits = (): Promise<void> => {
@@ -700,7 +761,7 @@ const runPipeline = async (
           stopped = result.error;
           return;
         }
-        for (const block of blocks) have.delete(block.page.height.toString());
+        for (const block of blocks) have.delete(blockHeight(block).toString());
         stored += result.stored;
         commitAt = height;
         fetchRange.noteCommitAt?.(commitAt);
@@ -728,11 +789,22 @@ const runPipeline = async (
             len: chunk.len - blocks.length,
           });
         }
-        return drainCommits();
+        pumpProcess();
       })
       .catch((err: unknown) => {
-        if (aborted(options.signal) || abortedError(err)) return;
+        if (aborted(options.signal) || (abortedError(err) && !timedOut(err))) {
+          return;
+        }
+        const tries = (retries.get(key) ?? 0) + 1;
+        retries.set(key, tries);
         const message = err instanceof Error ? err.message : String(err);
+        if (tries < MAX_FETCH_RETRIES && !aborted(options.signal)) {
+          log.debug(
+            `retrying #${chunk.start}+${chunk.len} after ${message} (${tries})`,
+          );
+          pending.unshift(chunk);
+          return;
+        }
         stopped = `fetch failed at #${chunk.start}: ${message}`;
         options.onError?.();
       })
@@ -747,12 +819,20 @@ const runPipeline = async (
   fetchRange.noteCommitAt?.(commitAt);
 
   while (
-    (pending.length > 0 || inflight.size > 0 || have.size > 0) &&
+    (pending.length > 0 ||
+      inflight.size > 0 ||
+      have.size > 0 ||
+      raw.size > 0 ||
+      processing > 0) &&
     !aborted(options.signal) &&
     !commitError
   ) {
-    const horizon = commitAt + BigInt(concurrency * rangeLen);
-    while (pending.length > 0 && inflight.size < concurrency) {
+    const horizon = commitAt + BigInt(BUFFER_BLOCKS);
+    while (
+      pending.length > 0 &&
+      inflight.size < concurrency &&
+      buffered() < BUFFER_BLOCKS
+    ) {
       const upcoming = pending[0];
       if (!upcoming || upcoming.start >= horizon) break;
       const next = pending.shift();
@@ -770,11 +850,17 @@ const runPipeline = async (
       launch({start: next.start, len: want});
     }
 
+    pumpProcess();
     await drainCommits();
     if (commitError) return {stored, stopped: commitError};
 
     if (plan.range && commitAt > plan.range.end) break;
-    if (inflight.size === 0 && !have.has(commitAt.toString())) {
+    if (
+      inflight.size === 0 &&
+      processing === 0 &&
+      raw.size === 0 &&
+      !have.has(commitAt.toString())
+    ) {
       const nextStart = pending[0]?.start;
       if (nextStart === undefined || nextStart > commitAt) {
         if (stopped.startsWith('fetch failed')) return {stored, stopped};
@@ -784,7 +870,15 @@ const runPipeline = async (
         };
       }
     }
-    if (inflight.size === 0 && pending.length === 0 && have.size === 0) break;
+    if (
+      inflight.size === 0 &&
+      pending.length === 0 &&
+      have.size === 0 &&
+      raw.size === 0 &&
+      processing === 0
+    ) {
+      break;
+    }
     await Promise.race([
       ...inflight.values(),
       pulsed,

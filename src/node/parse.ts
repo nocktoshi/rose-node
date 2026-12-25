@@ -1,20 +1,37 @@
 /**
- * Parse jammed heard-block messages on worker threads so range ingest does
+ * Parse and decode downloaded blocks on worker threads so range ingest does
  * not stall QUIC, pings, or further downloads.
  */
 
 import {Worker} from 'node:worker_threads';
+import {decodePageTxs, type DecodedTx} from '../consensus/tx/decode.js';
 import {parseHeardBlock, type Page} from '../primitives/page.js';
+
+export interface RawFetchedTx {
+  readonly txId: string;
+  readonly body: Uint8Array;
+}
+
+export interface RawFetchedBlock {
+  readonly height: bigint;
+  readonly body: Uint8Array;
+  readonly txs: readonly RawFetchedTx[];
+}
+
+export interface ProcessedBlock {
+  readonly page: Page;
+  readonly decoded: readonly (DecodedTx | null)[];
+}
 
 interface ParseReply {
   readonly id: number;
-  readonly pages?: Page[];
+  readonly blocks?: ProcessedBlock[];
   readonly error?: string;
 }
 
 interface PendingParse {
-  readonly messages: readonly Uint8Array[];
-  readonly resolve: (pages: Page[]) => void;
+  readonly blocks: readonly RawFetchedBlock[];
+  readonly resolve: (blocks: ProcessedBlock[]) => void;
   readonly reject: (err: Error) => void;
 }
 
@@ -36,6 +53,12 @@ const workerUrl = (): URL =>
     import.meta.url.endsWith('.ts') ? './parse-worker.ts' : './parse-worker.js',
     import.meta.url,
   );
+
+const processLocal = (blocks: readonly RawFetchedBlock[]): ProcessedBlock[] =>
+  blocks.map(block => {
+    const page = parseHeardBlock(block.body);
+    return {page, decoded: decodePageTxs(page, block.txs)};
+  });
 
 const failWorker = (slot: PoolWorker, err: Error): void => {
   slot.busy = false;
@@ -60,12 +83,12 @@ const attach = (slot: PoolWorker): void => {
       pump();
       return;
     }
-    if (reply.error || !reply.pages) {
+    if (reply.error || !reply.blocks) {
       pending.reject(
-        new Error(reply.error ?? 'parse worker returned no pages'),
+        new Error(reply.error ?? 'parse worker returned no blocks'),
       );
     } else {
-      pending.resolve(reply.pages);
+      pending.resolve(reply.blocks);
     }
     pump();
   });
@@ -102,25 +125,39 @@ const pump = (): void => {
     slot.busy = true;
     slot.jobId = id;
     inflight.set(id, job);
-    slot.worker.postMessage({id, messages: job.messages});
+    slot.worker.postMessage({
+      id,
+      blocks: job.blocks.map(block => ({body: block.body, txs: block.txs})),
+    });
   }
 };
 
-const parseOnPool = (messages: readonly Uint8Array[]): Promise<Page[]> =>
+const processOnPool = (
+  blocks: readonly RawFetchedBlock[],
+): Promise<ProcessedBlock[]> =>
   new Promise((resolve, reject) => {
-    waiting.push({messages, resolve, reject});
+    waiting.push({blocks, resolve, reject});
     pump();
   });
+
+/** Parse blocks and decode their transactions, preferring worker threads. */
+export const processFetchedBlocks = async (
+  blocks: readonly RawFetchedBlock[],
+): Promise<ProcessedBlock[]> => {
+  if (blocks.length === 0) return [];
+  try {
+    return await processOnPool(blocks);
+  } catch {
+    return processLocal(blocks);
+  }
+};
 
 /** Parse one or more heard-block messages, using workers when a range arrives. */
 export const parseHeardBlocks = async (
   messages: readonly Uint8Array[],
 ): Promise<Page[]> => {
-  if (messages.length === 0) return [];
-  if (messages.length === 1) return [parseHeardBlock(messages[0]!)];
-  try {
-    return await parseOnPool(messages);
-  } catch {
-    return messages.map(message => parseHeardBlock(message));
-  }
+  const processed = await processFetchedBlocks(
+    messages.map((body, i) => ({height: BigInt(i), body, txs: []})),
+  );
+  return processed.map(block => block.page);
 };

@@ -424,14 +424,31 @@ const stubRecord = (txId: string, page: Page): TxRecord => ({
  * Writes once. A page that still has missing transaction bodies is left
  * alone so the first write includes those outputs.
  */
-export const indexPageTransactions = (store: BlockStore, page: Page): void => {
+export const decodePageTxs = (
+  page: Page,
+  txs: readonly {txId: string; body: Uint8Array}[],
+): (DecodedTx | null)[] =>
+  page.txIds.map(txId => {
+    const body = txs.find(tx => tx.txId === txId)?.body;
+    return body ? decodeHeardTx(body, page) : null;
+  });
+
+export const indexPageTransactions = (
+  store: BlockStore,
+  page: Page,
+  decodedTxs?: readonly (DecodedTx | null)[],
+): void => {
   if (page.txIds.some(txId => store.getTx(txId) === undefined)) return;
   const created = coinbaseNotes(page);
   const spent: string[] = [];
   const records: TxRecord[] = [];
-  for (const txId of page.txIds) {
+  for (const [i, txId] of page.txIds.entries()) {
     const body = store.getTx(txId);
-    const decoded = body ? decodeHeardTx(body, page) : null;
+    const decoded = decodedTxs
+      ? (decodedTxs[i] ?? null)
+      : body
+        ? decodeHeardTx(body, page)
+        : null;
     const existing = store.getTxRecord(txId);
     if (
       decoded &&

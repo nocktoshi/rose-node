@@ -1,20 +1,36 @@
 /**
- * Block-parse thread. The parent posts jammed heard-block messages; this
- * worker returns the indexed {@link Page} fields so cueing stays off the
- * event loop while peers keep sending.
+ * Block-parse thread. The parent posts jammed heard-block messages and
+ * transaction bodies; this worker returns pages and decoded transactions so
+ * cueing and seed hashing stay off the event loop while peers keep sending.
  */
 
 import {parentPort} from 'node:worker_threads';
+import {decodePageTxs, type DecodedTx} from '../consensus/tx/decode.js';
 import {parseHeardBlock, type Page} from '../primitives/page.js';
+
+interface RawTx {
+  readonly txId: string;
+  readonly body: Uint8Array;
+}
+
+interface RawBlock {
+  readonly body: Uint8Array;
+  readonly txs: readonly RawTx[];
+}
 
 interface ParseJob {
   readonly id: number;
-  readonly messages: readonly Uint8Array[];
+  readonly blocks: readonly RawBlock[];
+}
+
+interface ParsedBlock {
+  readonly page: Page;
+  readonly decoded: readonly (DecodedTx | null)[];
 }
 
 interface ParseReply {
   readonly id: number;
-  readonly pages?: Page[];
+  readonly blocks?: ParsedBlock[];
   readonly error?: string;
 }
 
@@ -26,8 +42,11 @@ const port = parentPort;
 
 port.on('message', (job: ParseJob) => {
   try {
-    const pages = job.messages.map(message => parseHeardBlock(message));
-    const reply: ParseReply = {id: job.id, pages};
+    const blocks = job.blocks.map(block => {
+      const page = parseHeardBlock(block.body);
+      return {page, decoded: decodePageTxs(page, block.txs)};
+    });
+    const reply: ParseReply = {id: job.id, blocks};
     port.postMessage(reply);
   } catch (err) {
     const reply: ParseReply = {

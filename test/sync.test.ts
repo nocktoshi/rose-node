@@ -353,12 +353,7 @@ describe('syncOnce', () => {
       rangeLen: 2,
       ...target5,
     });
-    expect(first.stopped).toContain('fetch failed');
-    const second = await syncOnce(store, chainFetcher(), {
-      concurrency: 2,
-      ...target5,
-    });
-    expect(second.stopped).toBe('caught up');
+    expect(first.stopped).toBe('caught up');
     expect(planSync(store, 5n).missing).toBe(0);
   });
 });
