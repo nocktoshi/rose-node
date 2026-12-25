@@ -235,6 +235,32 @@ describe('BlockStore', () => {
     ]);
   });
 
+  it('writes confirmed transactions while peer stats are flushing', async () => {
+    const flushing = store.savePeerStats([
+      {
+        id: 'peer-a',
+        stats: {
+          generation: 2,
+          requests: 1,
+          bytesSent: 10,
+          bytesReceived: 20,
+          rttSumMs: 5,
+          rttCount: 1,
+          batchSum: 1,
+          batchCount: 1,
+          failures: 0,
+          timeouts: 0,
+          blocks: 0,
+          propagationSumMs: 0,
+          propagationCount: 0,
+        },
+      },
+    ]);
+    expect(store.putTxs([{txId: 'tx-a', body: body('raw-a')}])).toBe(1);
+    await flushing;
+    expect(store.getTx('tx-a')).toEqual(body('raw-a'));
+  });
+
   it('truncates canonical heights above a prefix and restores the tip', () => {
     store.acceptBlock(
       mkPage({blockId: 'b0', height: 0n, accumulatedWork: 10n}),

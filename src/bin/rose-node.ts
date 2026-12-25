@@ -378,6 +378,9 @@ const runStart = async (): Promise<void> => {
     },
     concurrency: 8,
     targetHeight: () => node.follower.networkTipHeight,
+  }).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    log.debug(`sync stopped: ${message}`);
   });
 
   const shutdown = async (signal: string): Promise<void> => {

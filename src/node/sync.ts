@@ -671,26 +671,31 @@ const commitChunk = async (
   if (ordered.some(block => !block.page)) {
     return {stored: 0, error: `unparsed block at #${chunk.start}`};
   }
-  const stored = store.putBlockRange(
-    ordered.map(block => ({page: block.page!, body: block.body})),
-  );
-  for (const block of ordered) {
-    const page = block.page!;
-    if (!store.getCanonicalId(page.height)) {
-      store.setCanonical(page.height, page.blockId);
+  try {
+    const stored = store.putBlockRange(
+      ordered.map(block => ({page: block.page!, body: block.body})),
+    );
+    for (const block of ordered) {
+      const page = block.page!;
+      if (!store.getCanonicalId(page.height)) {
+        store.setCanonical(page.height, page.blockId);
+      }
+      if (block.txs.length > 0) store.putTxs(block.txs);
+      indexPageTransactions(store, page, block.decoded);
+      onBlock?.(page);
+      await yieldLoop();
     }
-    if (block.txs.length > 0) store.putTxs(block.txs);
-    indexPageTransactions(store, page, block.decoded);
-    onBlock?.(page);
-    await yieldLoop();
+    const last = ordered[ordered.length - 1]!.page!;
+    store.setTip({
+      blockId: last.blockId,
+      height: last.height,
+      accumulatedWork: last.accumulatedWork,
+    });
+    return {stored, error: null};
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {stored: 0, error: `commit failed: ${message}`};
   }
-  const last = ordered[ordered.length - 1]!.page!;
-  store.setTip({
-    blockId: last.blockId,
-    height: last.height,
-    accumulatedWork: last.accumulatedWork,
-  });
-  return {stored, error: null};
 };
 
 const wait = (ms: number, signal?: AbortSignal): Promise<void> =>
@@ -1038,11 +1043,22 @@ export const sync = async (
     const plan = planSync(store, targetOf(store, options));
     options.onPlan?.(plan);
     if (plan.tipHeight !== null && plan.range !== null) {
-      const result = await syncOnce(store, fetchRange, {
-        ...options,
-        idle: false,
-      });
-      if (result.stopped.startsWith('fetch failed')) {
+      try {
+        const result = await syncOnce(store, fetchRange, {
+          ...options,
+          idle: false,
+        });
+        if (
+          result.stopped.startsWith('fetch failed') ||
+          result.stopped.startsWith('commit failed')
+        ) {
+          await wait(1000, options.signal);
+        }
+      } catch (err) {
+        if (aborted(options.signal)) return;
+        const message = err instanceof Error ? err.message : String(err);
+        log.debug(`sync pass failed: ${message}`);
+        options.onError?.();
         await wait(1000, options.signal);
       }
       continue;

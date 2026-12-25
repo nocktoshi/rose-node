@@ -436,7 +436,7 @@ export class BlockStore {
     this.env.transactionSync(() => {
       for (const tx of txs) {
         if (this.txs.get(tx.txId) === undefined) {
-          void this.txs.put(tx.txId, tx.body);
+          void this.txs.put(tx.txId, Uint8Array.from(tx.body));
           stored += 1;
         }
       }
@@ -450,7 +450,9 @@ export class BlockStore {
   protectTx(txId: string): void {
     const seq = this.txSeqById.get(txId);
     if (seq === undefined) return;
-    void this.txOrder.remove(seq);
+    this.env.transactionSync(() => {
+      void this.txOrder.remove(seq);
+    });
     this.txSeqById.delete(txId);
   }
 
@@ -748,12 +750,12 @@ export class BlockStore {
   }
 
   /**
-   * Best-effort peer-stat write. Uses an async LMDB transaction so block
-   * commits (`transactionSync`) keep the write lock.
+   * Best-effort peer-stat write. Uses `transactionSync` so this cannot overlap
+   * an in-flight async LMDB transaction with block commits.
    */
   async savePeerStats(entries: readonly StoredPeerStat[]): Promise<void> {
     if (entries.length === 0) return;
-    await this.env.transaction(() => {
+    this.env.transactionSync(() => {
       for (const {id, stats} of entries) {
         void this.peerStats.put(id, {...stats});
       }
