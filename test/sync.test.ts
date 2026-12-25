@@ -341,6 +341,27 @@ describe('syncOnce', () => {
     expect(planSync(store, 5n).missing).toBe(0);
   });
 
+  it('retries the frontier after an aborted fetch', async () => {
+    let frontierAttempts = 0;
+    const fetch: SyncFetcher = async (start, len) => {
+      if (start === 0n) {
+        frontierAttempts += 1;
+        if (frontierAttempts === 1) {
+          throw new DOMException('This operation was aborted', 'AbortError');
+        }
+      }
+      return chainFetcher()(start, len);
+    };
+    const res = await syncOnce(store, fetch, {
+      concurrency: 2,
+      rangeLen: 2,
+      ...target5,
+    });
+    expect(res.stopped).toBe('caught up');
+    expect(frontierAttempts).toBeGreaterThan(1);
+    expect(planSync(store, 5n).missing).toBe(0);
+  });
+
   it('does not let a failed peer block the others', async () => {
     let calls = 0;
     const fetch: SyncFetcher = async (start, len) => {

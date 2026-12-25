@@ -241,7 +241,10 @@ const transportFailed = (err: unknown): boolean => {
     message.includes('not enough data') ||
     message.includes('empty response') ||
     message.includes('connection closed') ||
-    message.includes('stream closed')
+    message.includes('stream closed') ||
+    message.includes('TooManyOutboundProtocolStreams') ||
+    message.includes('stream reset') ||
+    message.includes('disconnected')
   );
 };
 
@@ -447,7 +450,11 @@ export const peerRangeFetcher = (
             }
             throw err;
           }
+          if (reqSignal?.aborted) {
+            throw err;
+          }
           if (peerSignal?.aborted || abortedError(err)) {
+            coolPeer(key, peerTag, 'transport failure');
             throw err;
           }
           if (transportFailed(err) || peerRefused(err)) {
@@ -489,7 +496,7 @@ export const peerRangeFetcher = (
           return await tryPeer(peer, reqSignal);
         } catch (err) {
           lastError = err;
-          if (hedgedAway(err) || reqSignal?.aborted || abortedError(err)) {
+          if (hedgedAway(err) || reqSignal?.aborted) {
             throw err;
           }
         }
@@ -551,11 +558,29 @@ export const peerRangeFetcher = (
     const hedgeWait = new Promise<'hedge'>(resolve => {
       resolveHedge = resolve;
     });
-    const coversFrontier = start <= commitAt && commitAt < start + BigInt(len);
-    const hedgeMs = coversFrontier ? FRONTIER_HEDGE_MS : RANGE_HEDGE_MS;
+    const coversFrontier = (): boolean =>
+      start <= commitAt && commitAt < start + BigInt(len);
+    let sentAt = 0;
     const armHedge = (): void => {
+      if (sentAt === 0) sentAt = Date.now();
       if (hedgeTimer !== undefined) return;
-      hedgeTimer = setTimeout(() => resolveHedge?.('hedge'), hedgeMs);
+      const check = (): void => {
+        hedgeTimer = undefined;
+        const elapsed = Date.now() - sentAt;
+        if (coversFrontier() && elapsed >= FRONTIER_HEDGE_MS) {
+          resolveHedge?.('hedge');
+          return;
+        }
+        if (!coversFrontier() && elapsed >= RANGE_HEDGE_MS) {
+          resolveHedge?.('hedge');
+          return;
+        }
+        const wait = coversFrontier()
+          ? Math.max(50, FRONTIER_HEDGE_MS - elapsed)
+          : 1_000;
+        hedgeTimer = setTimeout(check, wait);
+      };
+      check();
     };
 
     const rangeP = fetchAcrossPeers(
@@ -593,7 +618,7 @@ export const peerRangeFetcher = (
 
       // Hedge only the chunk that contains the commit frontier. Later ranges
       // can finish on their own timeout.
-      if (!coversFrontier) {
+      if (!coversFrontier()) {
         const blocks = await rangeP;
         return blocks;
       }
@@ -610,7 +635,7 @@ export const peerRangeFetcher = (
       if (hedgeTimer) clearTimeout(hedgeTimer);
       rangeAc.abort(HEDGE_ABORT);
       singleAc.abort(HEDGE_ABORT);
-      if (signal?.aborted || abortedError(err)) throw err;
+      if (signal?.aborted) throw err;
       log.debug(`range #${start}+${len} failed; falling back to singles`);
       return fetchSingles(start, len, signal, onBlock);
     }
@@ -739,6 +764,7 @@ const runPipeline = async (
 
   const have = new Map<string, FetchedBlock>();
   const raw = new Map<string, FetchedBlock>();
+  const decoding = new Set<string>();
   const inflight = new Map<string, Promise<void>>();
   const flying = new Set<string>();
   const retries = new Map<string, number>();
@@ -765,14 +791,33 @@ const runPipeline = async (
     wake?.();
   };
 
-  const buffered = (): number => have.size + raw.size;
+  const buffered = (): number => have.size + raw.size + decoding.size;
+
+  const coversCommit = (chunk: SyncChunk): boolean =>
+    chunk.start <= commitAt && commitAt < chunk.start + BigInt(chunk.len);
+
+  const frontierKnown = (): boolean => {
+    const key = commitAt.toString();
+    if (have.has(key) || raw.has(key) || decoding.has(key)) return true;
+    for (const chunkKey of flying) {
+      const [startText, lenText] = chunkKey.split(':');
+      const start = BigInt(startText ?? '0');
+      const len = Number(lenText ?? '0');
+      if (start <= commitAt && commitAt < start + BigInt(len)) return true;
+    }
+    return pending.some(coversCommit);
+  };
 
   const pumpProcess = (): void => {
     while (processing < 4 && raw.size > 0) {
       const batch = [...raw.values()]
         .sort((a, b) => (blockHeight(a) < blockHeight(b) ? -1 : 1))
         .slice(0, MAX_RANGE);
-      for (const block of batch) raw.delete(blockHeight(block).toString());
+      for (const block of batch) {
+        const key = blockHeight(block).toString();
+        raw.delete(key);
+        decoding.add(key);
+      }
       processing += 1;
       void processFetchedBlocks(
         batch.map(block => ({
@@ -799,6 +844,8 @@ const runPipeline = async (
           stopped = commitError;
         })
         .finally(() => {
+          for (const block of batch)
+            decoding.delete(blockHeight(block).toString());
           processing -= 1;
           wake?.();
         });
@@ -854,9 +901,7 @@ const runPipeline = async (
         pumpProcess();
       })
       .catch((err: unknown) => {
-        if (aborted(options.signal) || (abortedError(err) && !timedOut(err))) {
-          return;
-        }
+        if (aborted(options.signal)) return;
         const tries = (retries.get(key) ?? 0) + 1;
         retries.set(key, tries);
         const message = err instanceof Error ? err.message : String(err);
@@ -889,14 +934,17 @@ const runPipeline = async (
     !aborted(options.signal) &&
     !commitError
   ) {
+    if (!frontierKnown() && plan.range && commitAt <= plan.range.end) {
+      pending.unshift({
+        start: commitAt,
+        len: Math.min(rangeLen, Number(plan.range.end - commitAt + 1n)),
+      });
+    }
     const horizon = commitAt + BigInt(BUFFER_BLOCKS);
-    while (
-      pending.length > 0 &&
-      inflight.size < concurrency &&
-      buffered() < BUFFER_BLOCKS
-    ) {
+    while (pending.length > 0 && inflight.size < concurrency) {
       const upcoming = pending[0];
       if (!upcoming || upcoming.start >= horizon) break;
+      if (!coversCommit(upcoming) && buffered() >= BUFFER_BLOCKS) break;
       const next = pending.shift();
       if (!next) break;
       const want = Math.min(

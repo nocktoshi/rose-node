@@ -54,11 +54,22 @@ const workerUrl = (): URL =>
     import.meta.url,
   );
 
-const processLocal = (blocks: readonly RawFetchedBlock[]): ProcessedBlock[] =>
-  blocks.map(block => {
-    const page = parseHeardBlock(block.body);
-    return {page, decoded: decodePageTxs(page, block.txs)};
+const yieldLoop = (): Promise<void> =>
+  new Promise(resolve => {
+    setImmediate(resolve);
   });
+
+const processLocal = async (
+  blocks: readonly RawFetchedBlock[],
+): Promise<ProcessedBlock[]> => {
+  const processed: ProcessedBlock[] = [];
+  for (const block of blocks) {
+    const page = parseHeardBlock(block.body);
+    processed.push({page, decoded: decodePageTxs(page, block.txs)});
+    await yieldLoop();
+  }
+  return processed;
+};
 
 const failWorker = (slot: PoolWorker, err: Error): void => {
   slot.busy = false;
@@ -148,7 +159,7 @@ export const processFetchedBlocks = async (
   try {
     return await processOnPool(blocks);
   } catch {
-    return processLocal(blocks);
+    return await processLocal(blocks);
   }
 };
 

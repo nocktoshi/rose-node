@@ -311,6 +311,11 @@ export const sendRequest = async (
           const bytes = await readToEnd(stream, FRAME_MAX_BYTES);
           if (bytes.byteLength === 0) throw new Error('empty response');
           const decoded = decodeResponse(bytes);
+          if (bytes.byteLength > 1_000_000) {
+            await new Promise<void>(resolve => {
+              setImmediate(resolve);
+            });
+          }
           notePeerResponse(id, bytes.byteLength, Date.now() - started);
           log.debug(
             `req-res ${request.kind} ${decoded.kind} (${bytes.byteLength}B)`,
