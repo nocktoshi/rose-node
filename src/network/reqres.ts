@@ -172,6 +172,26 @@ const routeRequest = async (
   }
 };
 
+const MAX_INBOUND_SERVE = 2;
+let activeServes = 0;
+const serveWaiters: (() => void)[] = [];
+
+const acquireServe = async (): Promise<void> => {
+  if (activeServes < MAX_INBOUND_SERVE) {
+    activeServes += 1;
+    return;
+  }
+  await new Promise<void>(resolve => {
+    serveWaiters.push(resolve);
+  });
+  activeServes += 1;
+};
+
+const releaseServe = (): void => {
+  activeServes -= 1;
+  serveWaiters.shift()?.();
+};
+
 const handleInbound = async (
   stream: Stream,
   connection: Connection,
@@ -182,15 +202,16 @@ const handleInbound = async (
     peerId: connection.remotePeer,
     protocol: stream.protocol,
   };
+  let serving = false;
   try {
     const reqBytes = await readToEnd(stream, FRAME_MAX_BYTES);
     notePeerProtocol(ctx.peerId.toString(), ctx.protocol);
-    const response = await routeRequest(
-      decodeRequest(reqBytes),
-      ctx,
-      handlers,
-      local,
-    );
+    const req = decodeRequest(reqBytes);
+    if (req.kind === 'Request' || req.kind === 'BatchRequest') {
+      await acquireServe();
+      serving = true;
+    }
+    const response = await routeRequest(req, ctx, handlers, local);
     const responseBytes = encodeResponse(response);
     await writeFrame(stream, responseBytes);
     notePeerBytes(
@@ -203,6 +224,8 @@ const handleInbound = async (
       `inbound req-res failed from ${shortId(connection.remotePeer.toString())}: ${String(err)}`,
     );
     stream.abort(err instanceof Error ? err : new Error(String(err)));
+  } finally {
+    if (serving) releaseServe();
   }
 };
 

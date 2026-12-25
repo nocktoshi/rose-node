@@ -72,7 +72,7 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
     rmSync(dir, {recursive: true, force: true});
   });
 
-  it('answers a gen2 batch with HeardBlockWithTxs from the index', () => {
+  it('answers a gen2 batch with HeardBlockWithTxs from the index', async () => {
     const block = readFileSync(blockFixture);
     const page = parseHeardBlock(block);
     store.acceptBlock(page, block);
@@ -82,7 +82,7 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
       store.putTx(parsedTx.txId, tx);
     }
 
-    const response = servePeerRequest(store, {
+    const response = await servePeerRequest(store, {
       kind: 'BatchRequest',
       pow: new Uint8Array(16),
       nonce: 1n,
@@ -103,7 +103,7 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
     expect(decodeResponse(encoded)).toEqual(response);
   });
 
-  it('serves a stored raw transaction and a contiguous range', () => {
+  it('serves a stored raw transaction and a contiguous range', async () => {
     const block = readFileSync(blockFixture);
     const page = parseHeardBlock(block);
     store.acceptBlock(page, block);
@@ -111,7 +111,7 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
     const parsedTx = parseHeardTx(tx);
     store.putTx(parsedTx.txId, tx);
 
-    const txResponse = servePeerRequest(store, {
+    const txResponse = await servePeerRequest(store, {
       kind: 'BatchRequest',
       pow: new Uint8Array(16),
       nonce: 1n,
@@ -122,7 +122,7 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
     expect(txResponse.results[0]?.envelope?.kind).toBe('HeardTx');
     expect(txResponse.results[0]?.envelope?.txId).toBe(parsedTx.txId);
 
-    const rangeResponse = servePeerRequest(store, {
+    const rangeResponse = await servePeerRequest(store, {
       kind: 'BatchRequest',
       pow: new Uint8Array(16),
       nonce: 1n,
@@ -138,11 +138,11 @@ describe.skipIf(!hasFixtures)('servePeerRequest', () => {
     expect(decodeResponse(encoded)).toEqual(rangeResponse);
   });
 
-  it('answers a gen1 Request with a Result body', () => {
+  it('answers a gen1 Request with a Result body', async () => {
     const block = readFileSync(blockFixture);
     const page = parseHeardBlock(block);
     store.acceptBlock(page, block);
-    const response = servePeerRequest(store, {
+    const response = await servePeerRequest(store, {
       kind: 'Request',
       pow: new Uint8Array(16),
       nonce: 1n,

@@ -495,12 +495,12 @@ const checkLinks = (
   return null;
 };
 
-const commitChunk = (
+const commitChunk = async (
   store: BlockStore,
   chunk: SyncChunk,
   blocks: readonly FetchedBlock[],
   onBlock?: (page: Page) => void,
-): {stored: number; error: string | null} => {
+): Promise<{stored: number; error: string | null}> => {
   const reason = checkLinks(store, chunk, blocks);
   if (reason) return {stored: 0, error: reason};
   const ordered = [...blocks].sort((a, b) =>
@@ -516,6 +516,9 @@ const commitChunk = (
     if (block.txs.length > 0) store.putTxs(block.txs);
     indexPageTransactions(store, block.page);
     onBlock?.(block.page);
+    await new Promise<void>(resolve => {
+      setImmediate(resolve);
+    });
   }
   return {stored, error: null};
 };
@@ -632,7 +635,7 @@ const runPipeline = async (
       lowestReady.chunk.start === outstanding
     ) {
       ready.delete(keyOf(lowestReady.chunk));
-      const result = commitChunk(
+      const result = await commitChunk(
         store,
         lowestReady.chunk,
         lowestReady.blocks,

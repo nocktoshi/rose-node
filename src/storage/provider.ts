@@ -223,6 +223,8 @@ const decodeHeader = (s: StoredHeader): Header => ({
 export class BlockStore {
   /** Next mempool insertion sequence (for FIFO eviction). */
   private nextTxSeq = 0;
+  /** Bumped on index writes so sync planning can reuse a cached walk. */
+  private rev = 0;
 
   private constructor(
     private readonly env: RootDatabase,
@@ -292,6 +294,15 @@ export class BlockStore {
     return store;
   }
 
+  /** Monotonic write counter for cached sync plans. */
+  get revision(): number {
+    return this.rev;
+  }
+
+  private bump(): void {
+    this.rev += 1;
+  }
+
   has(blockId: string): boolean {
     return this.headers.get(blockId) !== undefined;
   }
@@ -304,6 +315,7 @@ export class BlockStore {
   /** Replace a header already in the index (chain-state backfill). */
   putHeader(header: Header): void {
     void this.headers.put(header.blockId, encodeHeader(header));
+    this.bump();
   }
 
   /** Raw jammed page body, or undefined if unknown. */
@@ -322,6 +334,13 @@ export class BlockStore {
 
   getCanonicalId(height: bigint): string | undefined {
     return this.canonical.get(Number(height));
+  }
+
+  /** Canonical height → id entries in ascending height order. */
+  *canonicalEntries(): Generator<{height: bigint; blockId: string}> {
+    for (const {key, value} of this.canonical.getRange()) {
+      yield {height: BigInt(key), blockId: value};
+    }
   }
 
   /** Lowest canonical height present in the index, if any. */
@@ -378,6 +397,7 @@ export class BlockStore {
       void this.txOrder.put(seq, txId);
     });
     this.evictTxs();
+    this.bump();
     return true;
   }
 
@@ -396,6 +416,7 @@ export class BlockStore {
       }
     });
     for (const tx of txs) this.protectTx(tx.txId);
+    if (stored > 0) this.bump();
     return stored;
   }
 
@@ -423,6 +444,7 @@ export class BlockStore {
         if (txId !== undefined) void this.txs.remove(txId);
         void this.txOrder.remove(oldestSeq);
       });
+      this.bump();
     }
   }
 
@@ -456,6 +478,7 @@ export class BlockStore {
         void this.headers.put(page.blockId, header);
         void this.locators.put(page.blockId, locator);
       });
+      this.bump();
       return true;
     }
     return false;
@@ -484,6 +507,7 @@ export class BlockStore {
         void this.canonical.put(Number(block.page.height), block.page.blockId);
       });
     });
+    this.bump();
     return fresh.length;
   }
 
@@ -492,6 +516,7 @@ export class BlockStore {
     this.env.transactionSync(() => {
       void this.canonical.put(Number(height), blockId);
     });
+    this.bump();
   }
 
   /**
@@ -516,6 +541,7 @@ export class BlockStore {
       });
       this.rewriteCanonical(header);
     });
+    this.bump();
     return {stored: isNew, newTip: true, reorg};
   }
 
@@ -575,6 +601,7 @@ export class BlockStore {
         if (record.blockId) void this.txBlocks.put(record.txId, record.blockId);
       }
     });
+    this.bump();
   }
 
   applyNoteDelta(
@@ -602,6 +629,7 @@ export class BlockStore {
         if (record.blockId) void this.txBlocks.put(record.txId, record.blockId);
       }
     });
+    this.bump();
   }
 
   undoNoteDelta(blockId: string): void {
@@ -621,6 +649,7 @@ export class BlockStore {
       void this.noteDeltas.remove(blockId);
     });
     for (const name of delta.spent) this.restoreNote(name);
+    this.bump();
   }
 
   /** Find a created note in any remaining delta and put it back. */

@@ -30,6 +30,8 @@ const emptyPlan = (): SyncPlan => ({
   percent: 0,
 });
 
+const cached = new WeakMap<BlockStore, {revision: number; plan: SyncPlan}>();
+
 const heightComplete = (store: BlockStore, height: bigint): boolean => {
   const blockId = store.getCanonicalId(height);
   if (!blockId) return false;
@@ -41,29 +43,61 @@ const heightComplete = (store: BlockStore, height: bigint): boolean => {
   return header.txIds.length === 0 && header.coinbaseRecipients === 0;
 };
 
-/** Walk `0 .. tip` and coalesce incomplete heights into fetch ranges. */
-export const planSync = (store: BlockStore): SyncPlan => {
+const markMissing = (
+  height: bigint,
+  state: {
+    firstMissing: bigint | null;
+    gapStart: bigint | null;
+  },
+): void => {
+  if (state.firstMissing === null) state.firstMissing = height;
+  if (state.gapStart === null) state.gapStart = height;
+};
+
+const closeGap = (
+  height: bigint,
+  ranges: SyncRange[],
+  gapStart: bigint | null,
+): bigint | null => {
+  if (gapStart === null) return null;
+  ranges.push({start: gapStart, end: height - 1n});
+  return null;
+};
+
+const computePlan = (store: BlockStore): SyncPlan => {
   const tip = store.getTip();
   if (!tip) return emptyPlan();
 
   const ranges: SyncRange[] = [];
   let complete = 0;
-  let firstMissing: bigint | null = null;
-  let gapStart: bigint | null = null;
+  const state = {
+    firstMissing: null as bigint | null,
+    gapStart: null as bigint | null,
+  };
+  let expected = 0n;
 
-  for (let height = 0n; height <= tip.height; height++) {
+  for (const {height} of store.canonicalEntries()) {
+    if (height > tip.height) break;
+    while (expected < height) {
+      markMissing(expected, state);
+      expected += 1n;
+    }
+    if (height !== expected) continue;
     if (heightComplete(store, height)) {
       complete += 1;
-      if (gapStart !== null) {
-        ranges.push({start: gapStart, end: height - 1n});
-        gapStart = null;
-      }
-      continue;
+      state.gapStart = closeGap(height, ranges, state.gapStart);
+    } else {
+      markMissing(height, state);
     }
-    if (firstMissing === null) firstMissing = height;
-    if (gapStart === null) gapStart = height;
+    expected = height + 1n;
   }
-  if (gapStart !== null) ranges.push({start: gapStart, end: tip.height});
+  while (expected <= tip.height) {
+    markMissing(expected, state);
+    expected += 1n;
+  }
+  if (state.gapStart !== null) {
+    ranges.push({start: state.gapStart, end: tip.height});
+  }
 
   const span = Number(tip.height + 1n);
   const missing = span - complete;
@@ -73,8 +107,17 @@ export const planSync = (store: BlockStore): SyncPlan => {
     complete,
     missing,
     gaps: ranges.length,
-    firstMissing,
+    firstMissing: state.firstMissing,
     ranges,
     percent,
   };
+};
+
+/** Walk `0 .. tip` and coalesce incomplete heights into fetch ranges. */
+export const planSync = (store: BlockStore): SyncPlan => {
+  const hit = cached.get(store);
+  if (hit && hit.revision === store.revision) return hit.plan;
+  const plan = computePlan(store);
+  cached.set(store, {revision: store.revision, plan});
+  return plan;
 };

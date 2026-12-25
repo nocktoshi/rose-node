@@ -347,7 +347,7 @@ const runStart = async (): Promise<void> => {
 
   const progress = setInterval(() => {
     refreshProgress();
-    const plan = planSync(node.store);
+    const plan = dash.plan ?? planSync(node.store);
     log.info(
       formatProgress({
         tipHeight: plan.tipHeight,
@@ -405,8 +405,8 @@ const runStart = async (): Promise<void> => {
   refreshProgress();
   log.info(
     formatProgress({
-      tipHeight: planSync(node.store).tipHeight,
-      percent: planSync(node.store).percent,
+      tipHeight: dash.plan?.tipHeight ?? planSync(node.store).tipHeight,
+      percent: dash.plan?.percent ?? planSync(node.store).percent,
       throughput: dash.throughput,
       etaSeconds: dash.etaSeconds,
       synced: dash.synced,

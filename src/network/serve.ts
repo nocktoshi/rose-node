@@ -28,6 +28,11 @@ import type {
 const RANGE_MAX_LEN = 255;
 const BUNDLE_TX_OVERHEAD = 64;
 
+const yieldTurn = (): Promise<void> =>
+  new Promise(resolve => {
+    setImmediate(resolve);
+  });
+
 type DataRequestFields =
   | {readonly kind: 'block'; readonly height: bigint}
   | {readonly kind: 'elders'}
@@ -285,12 +290,12 @@ const heardBlockWithTxs = (
   };
 };
 
-const heardRange = (
+const heardRange = async (
   store: BlockStore,
   start: bigint,
   len: number,
   cap: number,
-): ResponseEnvelope | undefined => {
+): Promise<ResponseEnvelope | undefined> => {
   const rangeBlocks: RangeBlock[] = [];
   let total = 0;
   for (let i = 0; i < len; i++) {
@@ -320,6 +325,7 @@ const heardRange = (
     if (rangeBlocks.length > 0 && total + added > cap) break;
     rangeBlocks.push(block);
     total += added;
+    await yieldTurn();
   }
   if (rangeBlocks.length === 0) return undefined;
   return {
@@ -345,11 +351,11 @@ const heardTx = (
   };
 };
 
-const envelopeFor = (
+const envelopeFor = async (
   store: BlockStore,
   request: DataRequest,
   cap: number,
-): ResponseEnvelope | undefined => {
+): Promise<ResponseEnvelope | undefined> => {
   const fields = request.fields;
   switch (fields.kind) {
     case 'block':
@@ -372,14 +378,14 @@ const gen1Message = (envelope: ResponseEnvelope): Uint8Array => {
   return envelope.message;
 };
 
-const batchItem = (
+const batchItem = async (
   store: BlockStore,
   itemId: number,
   message: Uint8Array,
   cap: number,
-): BatchResultItem => {
+): Promise<BatchResultItem> => {
   try {
-    const envelope = envelopeFor(store, new DataRequest(message), cap);
+    const envelope = await envelopeFor(store, new DataRequest(message), cap);
     if (!envelope) return {itemId, status: 'NotFound'};
     return {itemId, status: 'Result', envelope};
   } catch {
@@ -388,23 +394,24 @@ const batchItem = (
 };
 
 /** Serve one inbound Request or BatchRequest from `store`. */
-export const servePeerRequest = (
+export const servePeerRequest = async (
   store: BlockStore,
   req: NockchainRequest,
-): NockchainResponse => {
+): Promise<NockchainResponse> => {
   if (req.kind === 'BatchRequest') {
-    return {
-      kind: 'BatchResult',
-      results: req.items.map(item =>
-        batchItem(store, item.itemId, item.message, FRAME_MAX_BYTES),
-      ),
-    };
+    const results: BatchResultItem[] = [];
+    for (const item of req.items) {
+      results.push(
+        await batchItem(store, item.itemId, item.message, FRAME_MAX_BYTES),
+      );
+    }
+    return {kind: 'BatchResult', results};
   }
   if (req.kind !== 'Request') {
     return {kind: 'Ack', acked: false};
   }
   try {
-    const envelope = envelopeFor(
+    const envelope = await envelopeFor(
       store,
       new DataRequest(req.message),
       FRAME_MAX_BYTES,
