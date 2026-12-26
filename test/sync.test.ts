@@ -255,6 +255,57 @@ describe('syncOnce', () => {
     expect(planSync(store, 5n).missing).toBe(0);
   });
 
+  it('reorgs onto a heavier branch when the next block has a new parent', async () => {
+    for (let h = 0n; h <= 2n; h++) storeComplete(store, h, h === 2n);
+    const forkId = (h: bigint): string => digestId(h + 40n, 2n, 2n, 2n, 2n);
+    const forkParent = (h: bigint): string =>
+      h === 2n ? id(1n) : forkId(h - 1n);
+    const forkPage = (height: bigint): Page =>
+      mkPage({
+        blockId: forkId(height),
+        parent: forkParent(height),
+        height,
+        accumulatedWork: 100n + height,
+        coinbase: [{id: 'miner', coins: emissionAt(height)}],
+      });
+    const forkBody = (height: bigint): Uint8Array =>
+      heardV1(
+        [height + 40n, 2n, 2n, 2n, 2n],
+        height === 2n ? [2n, 1n, 1n, 1n, 1n] : [height + 39n, 2n, 2n, 2n, 2n],
+        height,
+        100n + height,
+      );
+    const fetch: SyncFetcher = async (start, len) => {
+      const blocks: FetchedBlock[] = [];
+      for (let i = 0; i < len; i++) {
+        const height = start + BigInt(i);
+        if (height <= 1n) {
+          blocks.push({
+            page: pageAt(height),
+            body: proofBody(height),
+            txs: [],
+          });
+        } else {
+          blocks.push({
+            page: forkPage(height),
+            body: forkBody(height),
+            txs: [],
+          });
+        }
+      }
+      return blocks;
+    };
+    const res = await syncOnce(store, fetch, {
+      concurrency: 1,
+      rangeLen: 2,
+      targetHeight: () => 3n,
+    });
+    expect(res.stopped).toBe('caught up');
+    expect(store.getCanonicalId(2n)).toBe(forkId(2n));
+    expect(store.getCanonicalId(3n)).toBe(forkId(3n));
+    expect(store.getTip()?.blockId).toBe(forkId(3n));
+  });
+
   it('stops on a parent-id mismatch', async () => {
     const liar: SyncFetcher = async (start, len) => {
       const blocks: FetchedBlock[] = [];

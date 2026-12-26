@@ -662,10 +662,75 @@ const checkLinks = (
       return `missing parent height #${chunk.start - 1n}`;
     }
     if (first.parent !== below.blockId) {
-      return `fork at #${chunk.start}: got ${first.blockId}, expected parent ${below.blockId}`;
+      return (
+        `fork at #${chunk.start}: parent ${first.parent} != local ` +
+        `#${chunk.start - 1n} ${below.blockId}`
+      );
     }
   }
   return null;
+};
+
+const withPage = async (block: FetchedBlock): Promise<FetchedBlock> => {
+  if (block.page) return block;
+  const [processed] = await processFetchedBlocks([
+    {height: blockHeight(block), body: block.body, txs: block.txs},
+  ]);
+  if (!processed) return block;
+  return {...block, page: processed.page, decoded: processed.decoded};
+};
+
+/**
+ * The next fetched block does not extend the local tip. Walk the competing
+ * branch back to a common ancestor and, if that branch is heavier, replace
+ * the local suffix.
+ */
+const adoptHeavierFork = async (
+  store: BlockStore,
+  fetchRange: SyncFetcher,
+  first: FetchedBlock,
+): Promise<boolean> => {
+  const head = await withPage(first);
+  const page = head.page;
+  const tip = store.getTip();
+  if (!page || !tip || page.height === 0n) return false;
+  if (page.accumulatedWork <= tip.accumulatedWork) return false;
+
+  let want = page.parent;
+  let height = page.height - 1n;
+  const branch: FetchedBlock[] = [];
+  while (height >= 0n) {
+    const local = store.getBlockByHeight(height);
+    if (local?.blockId === want) {
+      store.truncateAfter(height);
+      if (branch.length > 0) {
+        const committed = await commitChunk(
+          store,
+          {start: height + 1n, len: branch.length},
+          branch,
+        );
+        if (committed.error) return false;
+      }
+      log.debug(
+        `reorg onto #${page.height} ${shortId(page.blockId)} ` +
+          `after #${height}`,
+      );
+      return true;
+    }
+    const fetched = await fetchRange(height, 1);
+    const block = fetched[0] ? await withPage(fetched[0]) : undefined;
+    if (
+      !block?.page ||
+      block.page.height !== height ||
+      block.page.blockId !== want
+    ) {
+      return false;
+    }
+    branch.unshift(block);
+    want = block.page.parent;
+    height -= 1n;
+  }
+  return false;
 };
 
 const commitChunk = async (
@@ -892,7 +957,13 @@ const runPipeline = async (
           height += 1n;
         }
         const chunk = {start: commitAt, len: blocks.length};
-        const result = await commitChunk(store, chunk, blocks, options.onBlock);
+        let result = await commitChunk(store, chunk, blocks, options.onBlock);
+        if (result.error?.includes('!= local') && blocks[0]) {
+          const adopted = await adoptHeavierFork(store, fetchRange, blocks[0]);
+          if (adopted) {
+            result = await commitChunk(store, chunk, blocks, options.onBlock);
+          }
+        }
         if (result.error) {
           log.debug(`sync commit #${commitAt} failed: ${result.error}`);
           options.onError?.();
@@ -1096,7 +1167,8 @@ export const sync = async (
         });
         if (
           result.stopped.startsWith('fetch failed') ||
-          result.stopped.startsWith('commit failed')
+          result.stopped.startsWith('commit failed') ||
+          result.stopped.startsWith('fork at')
         ) {
           await wait(1000, options.signal);
         }
