@@ -15,6 +15,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /src/dist ./dist
 COPY proto ./proto
+COPY assets ./assets
 COPY equix-wasm/pkg ./equix-wasm/pkg
 ENV ROSE_NODE_DATA=/data
 ENV ROSE_NODE_DASHBOARD_HOST=0.0.0.0

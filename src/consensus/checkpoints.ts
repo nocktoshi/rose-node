@@ -16,7 +16,7 @@ const load = (): Map<number, string> => {
   if (table) return table;
   const here = dirname(fileURLToPath(import.meta.url));
   const text = readFileSync(
-    join(here, '../../data/legacy-ai-checkpoints.txt'),
+    join(here, '../../assets/legacy-ai-checkpoints.txt'),
     'utf8',
   );
   const map = new Map<number, string>();

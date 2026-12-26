@@ -136,11 +136,6 @@ describe('spend rules', () => {
 
 describe('mainnet checkpoints', () => {
   it('pins the first and last rows of the dense window', () => {
-    try {
-      checkpointId(126_000n);
-    } catch {
-      return;
-    }
     expect(checkpointId(126_000n)).toBe(
       '38yLHeX4zRSaCWxB7QGmrnJUSVUsJRyNk1h5rhmoZ2XPPvGaSsK3NJy',
     );

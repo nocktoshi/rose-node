@@ -13,6 +13,7 @@
   "files": [
     "dist",
     "proto",
+    "assets",
     "equix-wasm/pkg"
   ],
   "bin": {
