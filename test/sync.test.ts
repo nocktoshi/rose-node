@@ -41,10 +41,7 @@ const pageAt = (height: bigint, txIds: readonly string[] = []): Page =>
     height,
     accumulatedWork: (height + 1n) * 10n,
     txIds: [...txIds],
-    coinbase:
-      height === 0n
-        ? []
-        : [{id: 'miner', coins: emissionAt(height)}],
+    coinbase: height === 0n ? [] : [{id: 'miner', coins: emissionAt(height)}],
   });
 
 const proofBody = (height: bigint): Uint8Array =>
@@ -153,6 +150,24 @@ describe('planSync', () => {
     const plan = planSync(store);
     expect(plan.nextHeight).toBe(1n);
     expect(plan.range).toEqual({start: 1n, end: 1n});
+  });
+
+  it('keeps a stored prefix even when a body has no proof', () => {
+    storeComplete(store, 0n);
+    const page = pageAt(1n);
+    store.putBlock(page, body('no-proof'));
+    store.setCanonical(1n, page.blockId);
+    store.setTip({
+      blockId: page.blockId,
+      height: page.height,
+      accumulatedWork: page.accumulatedWork,
+    });
+    indexPageTransactions(store, page);
+    const plan = planSync(store);
+    expect(plan.prefixHeight).toBe(1n);
+    expect(plan.range).toBeNull();
+    expect(ensurePrefix(store)).toBe(false);
+    expect(store.getTip()?.height).toBe(1n);
   });
 
   it('drops a suffix above the complete prefix', () => {

@@ -12,6 +12,7 @@ import type {Page} from '../primitives/page.js';
 import type {BlockStore} from '../storage/provider.js';
 import {verifyBlockBody} from './block-verify.js';
 import {verifyAiPow} from './ai-pow.js';
+import {jamBodyHasProof} from './jam-proof.js';
 import {decodeHeardTx, type DecodedTx} from './tx/decode.js';
 import {
   IndexValidator,
@@ -52,21 +53,29 @@ const proofFromBody = (body: Uint8Array): NounTree | undefined => {
   return pow.tail;
 };
 
+const cueBodyHasProof = (body: Uint8Array): boolean => {
+  const page = pageNoun(body);
+  if (!page || page.tag === 'atom') return false;
+  const v1 = page.head.tag === 'atom' && page.head.value.value === 1n;
+  let cur: NounTree = page;
+  const skip = v1 ? 2 : 1;
+  for (let i = 0; i < skip; i++) {
+    if (cur.tag === 'atom') return false;
+    cur = cur.tail;
+  }
+  return cur.tag !== 'atom' && cur.head.tag !== 'atom';
+};
+
 /** True when a stored body still carries the proof needed to recompute its id. */
 export const bodyHasProof = (body: Uint8Array): boolean => {
   try {
-    const page = pageNoun(body);
-    if (!page || page.tag === 'atom') return false;
-    const v1 = page.head.tag === 'atom' && page.head.value.value === 1n;
-    let cur: NounTree = page;
-    const skip = v1 ? 2 : 1;
-    for (let i = 0; i < skip; i++) {
-      if (cur.tag === 'atom') return false;
-      cur = cur.tail;
-    }
-    return cur.tag !== 'atom' && cur.head.tag !== 'atom';
+    return jamBodyHasProof(body);
   } catch {
-    return false;
+    try {
+      return cueBodyHasProof(body);
+    } catch {
+      return false;
+    }
   }
 };
 

@@ -3,7 +3,6 @@
  * sync still has to fetch toward the local or heard tip.
  */
 
-import {bodyHasProof} from '../consensus/incoming.js';
 import type {BlockStore} from '../storage/index.js';
 import {log} from '../log.js';
 
@@ -43,9 +42,7 @@ export const heightComplete = (store: BlockStore, height: bigint): boolean => {
   const blockId = store.getCanonicalId(height);
   if (!blockId) return false;
   const header = store.getHeader(blockId);
-  if (!header) return false;
-  const body = store.getBody(blockId);
-  if (!body || !bodyHasProof(body)) return false;
+  if (!header || !store.hasBody(blockId)) return false;
   if (header.txIds.some(txId => !store.hasTx(txId))) return false;
   if (store.hasNoteDelta(blockId)) return true;
   // Empty pages write no delta. A block with neither txs nor coinbase is done.

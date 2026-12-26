@@ -5,6 +5,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {describe, expect, it} from 'vitest';
 import {
+  bodyHasProof,
   verifyBlockProof,
   verifyIncomingBlock,
 } from '../src/consensus/incoming.js';
@@ -29,6 +30,17 @@ describe.skipIf(!hasFixture)('verifyIncomingBlock', () => {
       void store.close();
       rmSync(dir, {recursive: true, force: true});
     }
+  });
+
+  it('detects a stored proof without treating a stripped body as complete', () => {
+    const body = readFileSync(fixture);
+    expect(bodyHasProof(body)).toBe(true);
+    expect(bodyHasProof(stripPageProof(body))).toBe(false);
+    expect(
+      bodyHasProof(
+        heardV1([1n, 1n, 1n, 1n, 1n], [9n, 9n, 9n, 9n, 9n], 0n, 10n),
+      ),
+    ).toBe(true);
   });
 
   it('rejects a stripped proof', () => {
