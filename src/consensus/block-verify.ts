@@ -64,5 +64,11 @@ export const verifyBlockBody = (body: Uint8Array): BlockCheck => {
       pow: {status: 'no-proof'},
     };
   }
-  return {id: verifyBlockId(noun.tail), pow: verifyPow(noun.tail)};
+  return verifyCuedBlock(noun.tail);
 };
+
+/** Same checks as {@link verifyBlockBody}, on a page noun that is already cued. */
+export const verifyCuedBlock = (page: NounTree): BlockCheck => ({
+  id: verifyBlockId(page),
+  pow: verifyPow(page),
+});

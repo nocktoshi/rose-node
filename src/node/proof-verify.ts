@@ -5,6 +5,7 @@
  * The last consecutively successful height is persisted in LMDB.
  */
 
+import {availableParallelism} from 'node:os';
 import {Worker} from 'node:worker_threads';
 import type {ProofCheck} from '../consensus/incoming.js';
 import {verifyBlockProof} from '../consensus/incoming.js';
@@ -15,6 +16,7 @@ import type {NoteDelta, NoteRecord} from '../storage/provider.js';
 import {log} from '../log.js';
 
 const IDLE_MS = 250;
+const MAX_PROOF_WORKERS = 8;
 
 const workerUrl = (): URL =>
   new URL(
@@ -24,27 +26,79 @@ const workerUrl = (): URL =>
     import.meta.url,
   );
 
-const verifyOnWorker = (
-  worker: Worker,
-  id: number,
-  body: Uint8Array,
-): Promise<ProofCheck> =>
-  new Promise((resolve, reject) => {
+const proofWorkerCount = (): number => {
+  const cpus = availableParallelism();
+  return Math.max(1, Math.min(MAX_PROOF_WORKERS, cpus > 1 ? cpus - 1 : 1));
+};
+
+interface ProofPool {
+  readonly size: number;
+  verify(id: number, body: Uint8Array): Promise<ProofCheck>;
+  close(): Promise<void>;
+}
+
+const openProofPool = (): ProofPool | undefined => {
+  const workers: Worker[] = [];
+  try {
+    for (let i = 0; i < proofWorkerCount(); i++) {
+      const worker = new Worker(workerUrl());
+      worker.unref();
+      workers.push(worker);
+    }
+  } catch {
+    for (const worker of workers) void worker.terminate();
+    return undefined;
+  }
+  const idleWorkers = [...workers];
+  const waiting: {
+    id: number;
+    body: Uint8Array;
+    resolve: (result: ProofCheck) => void;
+    reject: (err: Error) => void;
+  }[] = [];
+
+  const start = (worker: Worker, job: (typeof waiting)[number]): void => {
     const onMessage = (reply: {id: number; result: ProofCheck}): void => {
-      if (reply.id !== id) return;
+      if (reply.id !== job.id) return;
       worker.off('message', onMessage);
       worker.off('error', onError);
-      resolve(reply.result);
+      idleWorkers.push(worker);
+      job.resolve(reply.result);
+      pump();
     };
     const onError = (err: Error): void => {
       worker.off('message', onMessage);
       worker.off('error', onError);
-      reject(err);
+      idleWorkers.push(worker);
+      job.reject(err);
+      pump();
     };
     worker.on('message', onMessage);
     worker.on('error', onError);
-    worker.postMessage({id, body});
-  });
+    worker.postMessage({id: job.id, body: job.body});
+  };
+
+  const pump = (): void => {
+    while (idleWorkers.length > 0 && waiting.length > 0) {
+      const worker = idleWorkers.pop();
+      const job = waiting.shift();
+      if (!worker || !job) return;
+      start(worker, job);
+    }
+  };
+
+  return {
+    size: workers.length,
+    verify: (id, body) =>
+      new Promise((resolve, reject) => {
+        waiting.push({id, body, resolve, reject});
+        pump();
+      }),
+    close: async () => {
+      await Promise.all(workers.map(worker => worker.terminate()));
+    },
+  };
+};
 
 const verifyLocal = (body: Uint8Array): ProofCheck => {
   const page = parseHeardBlock(body);
@@ -100,49 +154,73 @@ export const verifyStoredProofs = async (
   let verified = store.getVerified()?.height ?? -1n;
   let cursor = verified;
   let notes = replayNotes(store, verified);
-  let worker: Worker | undefined;
+  const pool = openProofPool();
   let jobId = 1;
-  try {
-    worker = new Worker(workerUrl());
-    worker.unref();
-  } catch {
-    worker = undefined;
-  }
+  let nextDispatch = verified + 1n;
+  let generation = 0;
+  const proofs = new Map<bigint, Promise<ProofCheck>>();
+
+  const reset = (height: bigint): void => {
+    verified = height;
+    cursor = height;
+    nextDispatch = height + 1n;
+    notes = replayNotes(store, verified);
+    proofs.clear();
+    generation += 1;
+  };
 
   while (!signal?.aborted) {
     store.rewindVerified();
     const marked = store.getVerified()?.height ?? -1n;
-    if (marked < verified) {
-      verified = marked;
-      cursor = marked;
-      notes = replayNotes(store, verified);
-    }
+    if (marked < verified) reset(marked);
+
     const tip = store.getTip();
     if (!tip || cursor >= tip.height) {
       await idle();
       continue;
     }
+
+    const window = BigInt(pool?.size ?? 1);
+    while (nextDispatch <= tip.height && nextDispatch <= cursor + window) {
+      const header = store.getBlockByHeight(nextDispatch);
+      const body = header ? store.getBody(header.blockId) : undefined;
+      if (!header || !body) break;
+      const height = nextDispatch;
+      const id = jobId++;
+      proofs.set(
+        height,
+        (pool
+          ? pool.verify(id, body)
+          : Promise.resolve(verifyLocal(body))
+        ).catch(() => verifyLocal(body)),
+      );
+      nextDispatch += 1n;
+    }
+
     const height = cursor + 1n;
+    const pendingProof = proofs.get(height);
+    if (!pendingProof) {
+      await idle();
+      continue;
+    }
     const header = store.getBlockByHeight(height);
     const body = header ? store.getBody(header.blockId) : undefined;
     if (!header || !body) {
       await idle();
       continue;
     }
-    let result: ProofCheck;
-    try {
-      result = worker
-        ? await verifyOnWorker(worker, jobId++, body)
-        : verifyLocal(body);
-    } catch {
-      result = verifyLocal(body);
-    }
+
+    const started = generation;
+    const result = await pendingProof;
+    if (started !== generation) continue;
+    proofs.delete(height);
     if (!result.ok && !result.pending) {
       log.warn(`verify #${height} proof: ${result.reason ?? 'rejected'}`);
     }
 
     const txs = collectTxs(store, header.txIds);
     if (!txs) {
+      proofs.set(height, Promise.resolve(result));
       await idle();
       continue;
     }
@@ -150,6 +228,7 @@ export const verifyStoredProofs = async (
       needsIndex(header.txIds.length, header.coinbaseRecipients) &&
       !store.hasNoteDelta(header.blockId)
     ) {
+      proofs.set(height, Promise.resolve(result));
       await idle();
       continue;
     }
@@ -185,5 +264,5 @@ export const verifyStoredProofs = async (
     }
   }
 
-  await worker?.terminate();
+  await pool?.close();
 };

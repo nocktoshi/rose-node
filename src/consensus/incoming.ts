@@ -10,7 +10,7 @@ import {verifyStarkProof} from '@nockchain/rose-ts';
 import {cueTree, type NounTree} from '@nockchain/rose-ts/internal';
 import type {Page} from '../primitives/page.js';
 import type {BlockStore} from '../storage/provider.js';
-import {verifyBlockBody} from './block-verify.js';
+import {verifyBlockBody, verifyCuedBlock} from './block-verify.js';
 import {verifyAiPow} from './ai-pow.js';
 import {jamBodyHasProof} from './jam-proof.js';
 import {decodeHeardTx, type DecodedTx} from './tx/decode.js';
@@ -37,8 +37,7 @@ const pageNoun = (body: Uint8Array) => {
   return noun.tail;
 };
 
-const proofFromBody = (body: Uint8Array): NounTree | undefined => {
-  const page = pageNoun(body);
+const proofFromPage = (page: NounTree): NounTree | undefined => {
   if (!page || page.tag === 'atom') return undefined;
   const v1 = page.head.tag === 'atom' && page.head.value.value === 1n;
   let cur: NounTree = page;
@@ -138,8 +137,15 @@ export interface ProofCheck {
  */
 export const verifyBlockProof = (body: Uint8Array, page: Page): ProofCheck => {
   let checked;
+  let pageNounTree: NounTree | undefined;
   try {
-    checked = verifyBlockBody(body);
+    const noun = cueTree(body);
+    if (!noun || noun.tag === 'atom') {
+      checked = verifyBlockBody(body);
+    } else {
+      pageNounTree = noun.tail;
+      checked = verifyCuedBlock(pageNounTree);
+    }
   } catch (err) {
     return {
       ok: false,
@@ -162,7 +168,7 @@ export const verifyBlockProof = (body: Uint8Array, page: Page): ProofCheck => {
     if (checked.pow.status !== 'ok') {
       return {ok: false, reason: `pow ${checked.pow.status}`};
     }
-    const proof = proofFromBody(body);
+    const proof = pageNounTree ? proofFromPage(pageNounTree) : undefined;
     if (!proof || !verifyStarkProof(proof)) {
       return {ok: false, reason: 'stark proof rejected'};
     }
