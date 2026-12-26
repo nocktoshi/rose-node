@@ -7957,7 +7957,8 @@ getBlocksP90Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 17, 0.0),
 getBlocksP99Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 18, 0.0),
 getBlockDetailsP50Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 19, 0.0),
 getBlockDetailsP90Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 20, 0.0),
-getBlockDetailsP99Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 21, 0.0)
+getBlockDetailsP99Ms: jspb.Message.getFloatingPointFieldWithDefault(msg, 21, 0.0),
+verifiedHeight: (f = jspb.Message.getField(msg, 22)) == null ? undefined : f
   };
 
   if (includeInstance) {
@@ -8077,6 +8078,10 @@ proto.nockchain.public.v2.ExplorerMetrics.deserializeBinaryFromReader = function
     case 21:
       var value = /** @type {number} */ (reader.readDouble());
       msg.setGetBlockDetailsP99Ms(value);
+      break;
+    case 22:
+      var value = /** @type {number} */ (reader.readInt64());
+      msg.setVerifiedHeight(value);
       break;
     default:
       reader.skipField();
@@ -8251,6 +8256,13 @@ proto.nockchain.public.v2.ExplorerMetrics.serializeBinaryToWriter = function(mes
   if (f !== 0.0) {
     writer.writeDouble(
       21,
+      f
+    );
+  }
+  f = /** @type {number} */ (jspb.Message.getField(message, 22));
+  if (f != null) {
+    writer.writeInt64(
+      22,
       f
     );
   }
@@ -8632,6 +8644,42 @@ proto.nockchain.public.v2.ExplorerMetrics.prototype.getGetBlockDetailsP99Ms = fu
  */
 proto.nockchain.public.v2.ExplorerMetrics.prototype.setGetBlockDetailsP99Ms = function(value) {
   return jspb.Message.setProto3FloatField(this, 21, value);
+};
+
+
+/**
+ * optional int64 verified_height = 22;
+ * @return {number}
+ */
+proto.nockchain.public.v2.ExplorerMetrics.prototype.getVerifiedHeight = function() {
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 22, 0));
+};
+
+
+/**
+ * @param {number} value
+ * @return {!proto.nockchain.public.v2.ExplorerMetrics} returns this
+ */
+proto.nockchain.public.v2.ExplorerMetrics.prototype.setVerifiedHeight = function(value) {
+  return jspb.Message.setField(this, 22, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.nockchain.public.v2.ExplorerMetrics} returns this
+ */
+proto.nockchain.public.v2.ExplorerMetrics.prototype.clearVerifiedHeight = function() {
+  return jspb.Message.setField(this, 22, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.nockchain.public.v2.ExplorerMetrics.prototype.hasVerifiedHeight = function() {
+  return jspb.Message.getField(this, 22) != null;
 };
 
 

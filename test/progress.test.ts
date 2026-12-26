@@ -39,6 +39,7 @@ describe('tui', () => {
     const frame = renderTui(
       {
         tipHeight: '209476',
+        verifiedHeight: '120000',
         backfillRatio: 30,
         indexed: 10,
         missing: 20,
@@ -55,6 +56,7 @@ describe('tui', () => {
       {columns: 80, rows: 24},
     );
     expect(frame).toContain('209,476');
+    expect(frame).toContain('120,000');
     expect(frame).toContain('30%');
     expect(frame).toContain('[');
     expect(frame).toContain('5 blk/min');
@@ -66,6 +68,7 @@ describe('tui', () => {
   it('pads every line to the terminal width even with emoji', () => {
     const metrics = {
       tipHeight: '209476',
+      verifiedHeight: '120000',
       backfillRatio: 30,
       indexed: 10,
       missing: 20,

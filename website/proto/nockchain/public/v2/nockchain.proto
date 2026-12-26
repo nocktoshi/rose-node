@@ -279,6 +279,7 @@ message ExplorerMetrics {
   double get_block_details_p50_ms = 19;
   double get_block_details_p90_ms = 20;
   double get_block_details_p99_ms = 21;
+  optional int64 verified_height = 22; // unset or -1 when none
 }
 
 message BlockDetails {

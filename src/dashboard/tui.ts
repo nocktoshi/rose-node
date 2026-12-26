@@ -4,6 +4,7 @@ import {formatEta, formatTip, type ProgressView} from './progress.js';
 
 export interface TuiMetrics {
   readonly tipHeight: string | null;
+  readonly verifiedHeight?: string | null;
   readonly backfillRatio: number;
   readonly indexed: number;
   readonly missing?: number;
@@ -100,6 +101,11 @@ export const renderTui = (
   const tip =
     metrics.tipHeight === null ? 'none' : formatTip(metrics.tipHeight);
   lines.push(clip(`tip        ${tip}`, width));
+  const verified =
+    metrics.verifiedHeight === null || metrics.verifiedHeight === undefined
+      ? 'none'
+      : formatTip(metrics.verifiedHeight);
+  lines.push(clip(`verified   ${verified}`, width));
   lines.push(
     clip(
       `sync       ${Math.floor(metrics.backfillRatio)}%  ${bar(metrics.backfillRatio, Math.min(28, width - 16))}`,

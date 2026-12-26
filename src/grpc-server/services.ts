@@ -262,6 +262,7 @@ export const dispatchMetrics = (
     const lowest = store.getLowestCanonicalHeight();
     const blocks = runtime.latency('GetBlocks');
     const details = runtime.latency('GetBlockDetails');
+    const verified = store.getVerified();
     return {
       response: {
         metrics: {
@@ -286,6 +287,7 @@ export const dispatchMetrics = (
           get_block_details_p50_ms: details.p50,
           get_block_details_p90_ms: details.p90,
           get_block_details_p99_ms: details.p99,
+          ...(verified ? {verified_height: verified.height.toString()} : {}),
         },
       },
     };

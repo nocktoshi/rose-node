@@ -72,8 +72,10 @@ const snapshot = (
       }
     : historySpan(store);
   const mem = process.memoryUsage();
+  const verified = store.getVerified();
   return {
     tipHeight: history.tipHeight?.toString() ?? null,
+    verifiedHeight: verified?.height.toString() ?? null,
     floorHeight: history.floorHeight?.toString() ?? null,
     indexed: history.indexed,
     backfillRatio: history.ratio,
@@ -160,6 +162,7 @@ const page = `<!doctype html>
 </header>
 <main>
   <article><h2>Block height</h2><strong id="height">—</strong><span id="tip"></span></article>
+  <article><h2>Verified</h2><strong id="verified">—</strong><span>deep verification watermark</span></article>
   <article><h2>Backfill</h2><strong id="backfill">—</strong><span id="floor"></span><div class="bar"><i id="bar"></i></div></article>
   <article><h2>Gossip</h2><strong id="gossip">—</strong><span id="gossip-detail"></span></article>
   <article><h2>Memory</h2><strong id="rss">—</strong><span id="heap"></span></article>
@@ -190,6 +193,7 @@ const tick = async () => {
   const res = await fetch('/api/metrics');
   const m = await res.json();
   document.getElementById('height').textContent = m.tipHeight == null ? '—' : '#' + m.tipHeight;
+  document.getElementById('verified').textContent = m.verifiedHeight == null ? '—' : '#' + m.verifiedHeight;
   document.getElementById('tip').textContent = m.peers + ' peer' + (m.peers === 1 ? '' : 's') + ' · ' + m.mempool + ' mempool txs';
   document.getElementById('backfill').textContent = m.backfillRatio.toFixed(1) + '%';
   document.getElementById('floor').textContent = m.floorHeight == null ? 'no tip yet' : m.indexed + ' blocks · floor #' + m.floorHeight;

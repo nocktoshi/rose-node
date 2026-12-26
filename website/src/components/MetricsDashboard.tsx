@@ -3,6 +3,7 @@ import {NockchainGrpcService, GrpcError} from '../services/grpc';
 
 interface Metrics {
   cacheHeight: number;
+  verifiedHeight: number;
   heaviestHeight: number;
   cacheLowestHeight: number;
   cacheSpan: number;
@@ -109,6 +110,12 @@ const MetricsDashboard: React.FC = () => {
                 Heaviest: {formatNumber(metrics.heaviestHeight)}
                 <br />
                 Lowest: {formatNumber(metrics.cacheLowestHeight)}
+                <br />
+                Verified:{' '}
+                {metrics.verifiedHeight == null ||
+                Number(metrics.verifiedHeight) < 0
+                  ? 'None'
+                  : formatNumber(Number(metrics.verifiedHeight))}
               </div>
             </div>
 

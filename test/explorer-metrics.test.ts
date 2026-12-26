@@ -70,6 +70,7 @@ describe('GetExplorerMetrics', () => {
     runtime.noteBackfill(false);
     runtime.recordRpc('GetBlocks', 4);
     runtime.recordRpc('GetBlockDetails', 9);
+    store.setVerified({blockId: 'b1', height: 1n});
 
     const result = dispatchMetrics(store, runtime, 'GetExplorerMetrics');
     expect('response' in result).toBe(true);
@@ -78,6 +79,7 @@ describe('GetExplorerMetrics', () => {
       result.response as {
         metrics: {
           cache_height: string;
+          verified_height: string;
           cache_lowest_height: string;
           cache_age_seconds: number;
           refresh_age_seconds: number;
@@ -93,6 +95,7 @@ describe('GetExplorerMetrics', () => {
     ).metrics;
 
     expect(metrics.cache_height).toBe('1');
+    expect(metrics.verified_height).toBe('1');
     expect(metrics.cache_lowest_height).toBe('0');
     expect(metrics.cache_age_seconds).toBeGreaterThanOrEqual(7);
     expect(metrics.cache_age_seconds).toBeLessThan(20);

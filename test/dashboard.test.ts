@@ -56,6 +56,7 @@ describe('dashboard', () => {
     );
     indexPageTransactions(store, page0);
     indexPageTransactions(store, page1);
+    store.setVerified({blockId: id1, height: 1n});
     const span = historySpan(store);
     expect(span.tipHeight).toBe(1n);
     expect(span.floorHeight).toBe(0n);
@@ -80,12 +81,15 @@ describe('dashboard', () => {
       );
       const body = (await metrics.json()) as {
         tipHeight: string;
+        verifiedHeight: string | null;
         backfillRatio: number;
         gossip: {blocks: number; txs: number};
         memory: {rss: number};
         cpuPercent: number;
       };
       expect(body.tipHeight).toBe('1');
+      expect(body.verifiedHeight).toBe('1');
+      expect(html).toContain('Verified');
       expect(body.backfillRatio).toBe(100);
       expect(body.gossip.blocks).toBe(1);
       expect(body.gossip.txs).toBe(1);
