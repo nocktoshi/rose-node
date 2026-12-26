@@ -6,6 +6,7 @@ import {dispatchMetrics} from '../src/grpc-server/services.js';
 import {GrpcRuntime} from '../src/grpc-server/runtime.js';
 import type {Page} from '../src/primitives/index.js';
 import {BlockStore} from '../src/storage/index.js';
+import {heardV1} from './helpers/page.js';
 
 const URBIT_UNIX_EPOCH_SECS = 0x8000_000c_ce9e_0d80n;
 
@@ -49,7 +50,7 @@ describe('GetExplorerMetrics', () => {
         height: 0n,
         timestamp: URBIT_UNIX_EPOCH_SECS + nowSecs - 12n,
       }),
-      body('b0'),
+      heardV1([1n, 1n, 1n, 1n, 1n], [9n, 9n, 9n, 9n, 9n], 0n, 10n),
     );
     store.acceptBlock(
       mkPage({
@@ -59,7 +60,7 @@ describe('GetExplorerMetrics', () => {
         accumulatedWork: 20n,
         timestamp: URBIT_UNIX_EPOCH_SECS + nowSecs - 8n,
       }),
-      body('b1'),
+      heardV1([2n, 2n, 2n, 2n, 2n], [1n, 1n, 1n, 1n, 1n], 1n, 20n),
     );
 
     runtime.markSeedReady();

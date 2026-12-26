@@ -9,6 +9,7 @@
 
 import type {PeerId} from '@libp2p/interface';
 import {indexChainState} from '../consensus/chain-state.js';
+import {verifyIncomingBlock} from '../consensus/incoming.js';
 import {indexPageTransactions, type DecodedTx} from '../consensus/tx/decode.js';
 import {
   blockRangeWithTxsMessage,
@@ -680,6 +681,25 @@ const commitChunk = async (
   );
   if (ordered.some(block => !block.page)) {
     return {stored: 0, error: `unparsed block at #${chunk.start}`};
+  }
+  for (const block of ordered) {
+    const page = block.page!;
+    const parentHeader =
+      page.height === 0n ? undefined : store.getBlockByHeight(page.height - 1n);
+    const verified = verifyIncomingBlock(
+      block.body,
+      page,
+      parentHeader,
+      store,
+      block.txs,
+      block.decoded,
+    );
+    if (!verified.ok) {
+      return {
+        stored: 0,
+        error: `verify failed at #${page.height}: ${verified.reason ?? 'rejected'}`,
+      };
+    }
   }
   try {
     const stored = store.putBlockRange(

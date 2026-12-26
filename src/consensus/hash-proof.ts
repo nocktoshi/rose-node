@@ -108,7 +108,7 @@ const ripBelts = (dat: bigint): bigint[] => {
 };
 
 /** mary hash for a `bpoly`/`fpoly` `[len dat]`: [leaf+step leaf+len hash+belts]. */
-const maryHash = (poly: NounTree, step: bigint): DigestBelts => {
+export const maryHash = (poly: NounTree, step: bigint): DigestBelts => {
   const [lenNode, datNode] = asCell(poly);
   return foldTuple([
     leafOfAtom(step),
@@ -122,7 +122,7 @@ const nounDigestsHash = (path: NounTree): DigestBelts =>
   digestFromBelts(hashNounWholeBelts(path));
 
 /** `hash-hashable (hashable-proof-data pd)` for one proof object. */
-const proofDataDigest = (pd: NounTree): DigestBelts => {
+export const proofDataDigest = (pd: NounTree): DigestBelts => {
   const [tag, tail] = asCell(pd);
   const leafTag = leafHash(tag); // leaf+%tag (tag bytes verbatim)
   switch (asAtom(tag)) {

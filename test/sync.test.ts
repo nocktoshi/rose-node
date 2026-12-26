@@ -11,7 +11,9 @@ import {
   type SyncFetcher,
 } from '../src/node/sync.js';
 import type {Page} from '../src/primitives/index.js';
+import {emissionAt} from '../src/consensus/constants.js';
 import {BlockStore} from '../src/storage/index.js';
+import {digestId, heardV1} from './helpers/page.js';
 
 const mkPage = (over: Partial<Page>): Page => ({
   version: 1,
@@ -28,16 +30,30 @@ const mkPage = (over: Partial<Page>): Page => ({
   ...over,
 });
 const body = (s: string): Uint8Array => new TextEncoder().encode(s);
-const id = (h: bigint): string => `id${h}`;
+const id = (h: bigint): string => digestId(h + 1n, 1n, 1n, 1n, 1n);
+const parentOf = (h: bigint): string =>
+  h === 0n ? digestId(9n, 9n, 9n, 9n, 9n) : id(h - 1n);
 
 const pageAt = (height: bigint, txIds: readonly string[] = []): Page =>
   mkPage({
     blockId: id(height),
-    parent: height === 0n ? 'genesis' : id(height - 1n),
+    parent: parentOf(height),
     height,
-    accumulatedWork: height * 10n,
+    accumulatedWork: (height + 1n) * 10n,
     txIds: [...txIds],
+    coinbase:
+      height === 0n
+        ? []
+        : [{id: 'miner', coins: emissionAt(height)}],
   });
+
+const proofBody = (height: bigint): Uint8Array =>
+  heardV1(
+    [height + 1n, 1n, 1n, 1n, 1n],
+    height === 0n ? [9n, 9n, 9n, 9n, 9n] : [height, 1n, 1n, 1n, 1n],
+    height,
+    height * 10n,
+  );
 
 const storeComplete = (
   store: BlockStore,
@@ -46,7 +62,7 @@ const storeComplete = (
   txIds: readonly string[] = [],
 ): void => {
   const page = pageAt(height, txIds);
-  store.putBlock(page, body(`block-${height}`));
+  store.putBlock(page, proofBody(height));
   store.setCanonical(height, page.blockId);
   if (tip) {
     store.setTip({
@@ -72,7 +88,7 @@ const chainFetcher =
       const height = start + BigInt(i);
       blocks.push({
         page: pageAt(height),
-        body: body(`block-${height}`),
+        body: proofBody(height),
         txs: [],
       });
     }
@@ -104,7 +120,7 @@ describe('planSync', () => {
   });
 
   it('plans a forward fetch from 0 when only a high tip is stored', () => {
-    store.acceptBlock(pageAt(5n), body('tip'));
+    store.acceptBlock(pageAt(5n), proofBody(5n));
     const plan = planSync(store);
     expect(plan.tipHeight).toBe(5n);
     expect(plan.nextHeight).toBe(0n);
@@ -133,7 +149,7 @@ describe('planSync', () => {
   it('marks stored blocks without transactions or notes as incomplete', () => {
     storeComplete(store, 0n, true);
     const page = pageAt(1n, ['tx-a']);
-    store.acceptBlock(page, body('block-1'));
+    store.acceptBlock(page, proofBody(1n));
     const plan = planSync(store);
     expect(plan.nextHeight).toBe(1n);
     expect(plan.range).toEqual({start: 1n, end: 1n});
@@ -213,7 +229,7 @@ describe('syncOnce', () => {
   it('truncates a suffix above a hole and continues from the prefix', async () => {
     storeComplete(store, 0n);
     storeComplete(store, 1n, true);
-    store.acceptBlock(pageAt(5n), body('tip'));
+    store.acceptBlock(pageAt(5n), proofBody(5n));
     const res = await syncOnce(store, chainFetcher(), {
       concurrency: 2,
       ...target5,
@@ -235,7 +251,7 @@ describe('syncOnce', () => {
             parent: height === 0n ? 'genesis' : id(height - 1n),
             height,
           }),
-          body: body('x'),
+          body: proofBody(height),
           txs: [],
         });
       }
@@ -258,19 +274,19 @@ describe('syncOnce', () => {
         const height = start + BigInt(i);
         blocks.push({
           page: pageAt(height, height === 1n ? ['tx-a'] : []),
-          body: body(`block-${height}`),
+          body: proofBody(height),
           txs: height === 1n ? [{txId: 'tx-a', body: txBody}] : [],
         });
       }
       return blocks;
     };
-    await syncOnce(store, fetch, {
+    const res = await syncOnce(store, fetch, {
       concurrency: 1,
       targetHeight: () => 1n,
     });
-    expect(store.hasTx('tx-a')).toBe(true);
-    expect(store.hasNoteDelta(id(1n))).toBe(true);
-    expect(planSync(store, 1n).missing).toBe(0);
+    expect(res.stored).toBe(0);
+    expect(res.stopped).toMatch(/tx-a did not decode|verify failed/);
+    expect(store.hasTx('tx-a')).toBe(false);
   });
 
   it('keeps more than one range in flight and starts the next as one finishes', async () => {

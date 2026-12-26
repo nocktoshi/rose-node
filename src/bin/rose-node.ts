@@ -28,7 +28,6 @@ const maxMempoolEnv = Number(process.env.ROSE_NODE_MAX_MEMPOOL ?? '');
 const nodeConfig = {
   dataDir: DATA_DIR,
   ...(bootstrapOverride?.length ? {bootstrap: bootstrapOverride} : {}),
-  storeProofs: process.env.ROSE_NODE_STORE_PROOFS !== '0',
   ...(Number.isFinite(maxMempoolEnv) && maxMempoolEnv >= 0
     ? {maxMempoolTxs: maxMempoolEnv}
     : {}),
@@ -181,7 +180,8 @@ const runStop = async (): Promise<void> => {
 };
 
 const runStart = async (): Promise<void> => {
-  const {createRoseNode, syncFromPeers} = await import('../node/index.js');
+  const {createRoseNode, syncFromPeers, verifyStoredProofs} =
+    await import('../node/index.js');
   const {GrpcRuntime, startGrpcServer, startGrpcWebServer} =
     await import('../grpc-server/index.js');
   const {sendAuthenticatedGossip} = await import('../network/index.js');
@@ -193,9 +193,7 @@ const runStart = async (): Promise<void> => {
 
   log.info('starting rose-node');
   if (debugEnabled()) {
-    log.debug(
-      `debug logging on data=${DATA_DIR} proofs=${nodeConfig.storeProofs}`,
-    );
+    log.debug(`debug logging on, data=${DATA_DIR}`);
   }
 
   const dash = new DashboardState();
@@ -361,6 +359,13 @@ const runStart = async (): Promise<void> => {
   }, STATUS_INTERVAL_MS);
   progress.unref();
 
+  const verifying = verifyStoredProofs(node.store, abort.signal).catch(
+    (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      log.debug(`proof verify stopped: ${message}`);
+    },
+  );
+
   const syncing = syncFromPeers(node.swarm, node.store, {
     signal: abort.signal,
     onBlock: page => {
@@ -390,6 +395,7 @@ const runStart = async (): Promise<void> => {
     abort.abort();
     clearInterval(progress);
     await syncing;
+    await verifying;
     await node.stop();
     if (privateGrpc) await privateGrpc.stop();
     if (grpcServer) await grpcServer.stop();

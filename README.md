@@ -10,11 +10,10 @@ A **Reth-style, index-only Nockchain node** in TypeScript, built on
 network, parses block ("page") nouns, and indexes the heaviest chain into a
 purpose-built block store (append-only static files + an embedded LMDB index).
 
-It is an **indexer**, not a validator: the Nockchain state-transition function
-and the STARK proof-of-work verifier live in the Hoon kernel and cannot be
-re-implemented in TypeScript. rose-node trusts the network's PoW and indexes
-what it gossips, leaving a clean `Validator` seam to drop in a kernel-backed
-validator (compiled to WASM) later.
+Sync stores a block after cheap linkage and structure checks so download
+stays limited by the network. Proof verification and state-transition checks
+run afterward and log warnings. A failed check does not revert the synced
+chain.
 
 ## Status
 
@@ -31,10 +30,11 @@ Verified live against mainnet:
 - **Mempool** — indexes heard transactions (tx-id → raw tx) as they gossip.
 - **Sync** — keeps a complete prefix from block 0, fetches forward toward the
   heard tip, and follows gossip only after that prefix has caught up.
-- **Verification** — an offline chain-consistency check; full **block-id
-  recompute** (`compute-digest`, incl. the STARK `hash-proof` transcript —
-  byte-exact against real mainnet blocks); plus an optional cross-check of recent
-  block-ids against the official node's public v2 gRPC `GetBlocks` oracle.
+- **Verification** — sync keeps proofs and checks linkage immediately. Block-id
+  recompute, puzzle target, STARK verification, and state-transition checks run
+  in the background after the block is stored and log warnings on failure. An
+  offline chain-consistency check and an optional gRPC oracle cross-check
+  remain available.
 - **gRPC server** — serves the node's public v2 `NockchainBlockService`
   (`GetBlocks`, `GetBlockDetails`, `GetTransactionBlock`,
   `GetTransactionDetails`) from the index, byte-compatible with the real
@@ -100,9 +100,6 @@ Environment:
 - `ROSE_NODE_RUN_SECS` — stop after N seconds (bounded runs / CI).
 - `ROSE_NODE_BOOTSTRAP` — comma-separated multiaddrs to use instead of the
   default backbone (handy when DNS is flaky or for private nets).
-- `ROSE_NODE_STORE_PROOFS=1` — keep full block bodies including the STARK
-  proof (~116 KB/block). Default strips the proof (~300 B/block, ~400× smaller),
-  keeping the block-id intact — index-only, but no self-validation / re-serving.
 - `ROSE_NODE_MAX_MEMPOOL` — cap on indexed transactions (FIFO eviction;
   default 50,000, `0` = unbounded).
 - `ROSE_NODE_DEBUG=1` — verbose debug logs (peers, gossip, sync fetches, PoW).
@@ -163,18 +160,14 @@ const {blocks} = await client.getBlocks({page: {clientPageItemsLimit: 50}});
 
 ### Storage footprint
 
-At height 202,505 (2026-12-18) a proof-stripped full index is about **0.5–0.7 GB**.
-Stripped bodies are still ~300 B/block and the header index about 0.7 KB/block,
-together roughly 200 MB for the chain. The note set is the rest. Nockscan reports
-173,794 unspent notes at that height, about **50–120 MB** live. Keeping each
-block's undo delta keeps every note ever created, on the order of 500,000 notes,
-**200–400 MB** including the live copy, and that archive grows by about 1 MB a
-day. The transaction index is a thin record per transaction and is small beside
-the notes.
-
-`ROSE_NODE_STORE_PROOFS=1` keeps the proof (~116 KB/block), about **23 GB** at
-this height, and is only needed for a validating or block-serving node. The
-mempool is bounded independently.
+Block bodies keep the STARK proof (~116 KB/block), about **23 GB** at height
+202,505 (2026-12-18). The header index is about 0.7 KB/block. The note set is
+the rest. Nockscan reports 173,794 unspent notes at that height, about
+**50–120 MB** live. Keeping each block's undo delta keeps every note ever
+created, on the order of 500,000 notes, **200–400 MB** including the live copy,
+and that archive grows by about 1 MB a day. The transaction index is a thin
+record per transaction and is small beside the notes. The mempool is bounded
+independently.
 
 ### Verify
 
@@ -199,9 +192,8 @@ round-trips to its block-id.
   `%5` use their domain-separated digests. `%ai-pow` blocks are identified
   and their block id is checked; the jackpot itself is not.
 
-This needs the proof, so run the node with `ROSE_NODE_STORE_PROOFS=1` (stripped
-bodies are skipped). It does **not** run the STARK soundness check (`verify:nv`)
-or the AI-PoW recursive-certificate jet.
+This needs the proof, which the node always stores. It does **not** run the
+STARK soundness check (`verify:nv`) or the AI-PoW recursive-certificate jet.
 
 With `--grpc` (or `ROSE_NODE_GRPC`) it also fetches recent blocks from the
 official node's public v2 `GetBlocks` and confirms our block-ids match

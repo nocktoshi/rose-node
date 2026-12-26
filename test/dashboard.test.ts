@@ -8,6 +8,7 @@ import {indexPageTransactions} from '../src/consensus/tx/decode.js';
 import {DashboardState, historySpan} from '../src/dashboard/state.js';
 import type {Page} from '../src/primitives/index.js';
 import {BlockStore} from '../src/storage/index.js';
+import {heardV1} from './helpers/page.js';
 
 const mkPage = (over: Partial<Page>): Page => ({
   version: 1,
@@ -45,8 +46,14 @@ describe('dashboard', () => {
       height: 1n,
       accumulatedWork: 20n,
     });
-    store.acceptBlock(page0, new Uint8Array([1]));
-    store.acceptBlock(page1, new Uint8Array([2]));
+    store.acceptBlock(
+      page0,
+      heardV1([0n, 1n, 2n, 3n, 4n], [9n, 9n, 9n, 9n, 9n], 0n, 10n),
+    );
+    store.acceptBlock(
+      page1,
+      heardV1([1n, 1n, 2n, 3n, 4n], [0n, 1n, 2n, 3n, 4n], 1n, 20n),
+    );
     indexPageTransactions(store, page0);
     indexPageTransactions(store, page1);
     const span = historySpan(store);

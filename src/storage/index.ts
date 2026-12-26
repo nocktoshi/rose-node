@@ -9,4 +9,5 @@ export type {
   StoredPeerStat,
   StoredPeerTraffic,
   Tip,
+  VerifiedTip,
 } from './provider.js';

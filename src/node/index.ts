@@ -14,6 +14,7 @@ export type {
 } from './crosscheck.js';
 export {ensurePrefix, planSync} from './plan.js';
 export type {SyncPlan, SyncRange} from './plan.js';
+export {verifyStoredProofs} from './proof-verify.js';
 export {peerRangeFetcher, sync, syncFromPeers, syncOnce} from './sync.js';
 export type {
   FetchedBlock,

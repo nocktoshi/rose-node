@@ -7,7 +7,7 @@
  *  - `headers`:   block-id → {@link StoredHeader}
  *  - `locator`:   block-id → {@link BodyLocator} (into the static files)
  *  - `canonical`: height → block-id (the heaviest chain)
- *  - `meta`:      'tip' → {@link StoredTip}
+ *  - `meta`:      'tip' → {@link StoredTip}; 'verified' → last deep-verified block
  *  - `peer_stats`: peer-id → {@link StoredPeerTraffic} (best-effort counters)
  *
  * A block is persisted body-first (fsync'd static file) then index-second (one
@@ -19,11 +19,7 @@
 import {open, type Database, type RootDatabase} from 'lmdb';
 import {join} from 'node:path';
 import type {TxRecord} from '../consensus/tx/record.js';
-import {
-  stripPageProof,
-  type Page,
-  type PuzzleKind,
-} from '../primitives/page.js';
+import {type Page, type PuzzleKind} from '../primitives/page.js';
 import {StaticFiles, type BodyLocator} from './static-files.js';
 
 /** Default mempool cap (~600B/tx → ~30 MB at the default). */
@@ -58,12 +54,6 @@ export interface StoredPeerStat {
 type LockIndexKey = [lock: string, name: string];
 
 export interface BlockStoreOptions {
-  /**
-   * Persist the full block body including the STARK proof-of-work proof
-   * (~116 KB/block). Default true so GetBlockDetails can match the public
-   * node's page size and proof flag. Set false to strip the proof.
-   */
-  readonly storeProofs?: boolean;
   /** Maximum transactions retained in the mempool (FIFO eviction). 0 = unbounded. */
   readonly maxMempoolTxs?: number;
 }
@@ -99,6 +89,12 @@ export interface Tip {
   readonly blockId: string;
   readonly height: bigint;
   readonly accumulatedWork: bigint;
+}
+
+/** Last canonical block whose proof and state transition both checked out. */
+export interface VerifiedTip {
+  readonly blockId: string;
+  readonly height: bigint;
 }
 
 export interface AcceptResult {
@@ -153,6 +149,11 @@ interface StoredTip {
   blockId: string;
   height: string;
   accumulatedWork: string;
+}
+
+interface StoredVerified {
+  blockId: string;
+  height: string;
 }
 
 const headerFromPage = (page: Page): Header => ({
@@ -233,7 +234,7 @@ export class BlockStore {
     private readonly headers: Database<StoredHeader, string>,
     private readonly locators: Database<BodyLocator, string>,
     private readonly canonical: Database<string, number>,
-    private readonly meta: Database<StoredTip, string>,
+    private readonly meta: Database<StoredTip | StoredVerified, string>,
     private readonly txs: Database<Uint8Array, string>,
     private readonly txOrder: Database<string, number>,
     private readonly notes: Database<NoteRecord, string>,
@@ -243,7 +244,6 @@ export class BlockStore {
     private readonly txBlocks: Database<string, string>,
     private readonly peerStats: Database<StoredPeerTraffic, string>,
     private readonly bodies: StaticFiles,
-    private readonly storeProofs: boolean,
     private readonly maxMempoolTxs: number,
   ) {}
 
@@ -252,7 +252,7 @@ export class BlockStore {
     const headers = env.openDB<StoredHeader, string>({name: 'headers'});
     const locators = env.openDB<BodyLocator, string>({name: 'locator'});
     const canonical = env.openDB<string, number>({name: 'canonical'});
-    const meta = env.openDB<StoredTip, string>({name: 'meta'});
+    const meta = env.openDB<StoredTip | StoredVerified, string>({name: 'meta'});
     // Mempool: tx-id → raw gossip frame, plus an insertion-ordered index for
     // FIFO eviction. Small values, kept inline in LMDB.
     const txs = env.openDB<Uint8Array, string>({
@@ -288,7 +288,6 @@ export class BlockStore {
       txBlocks,
       peerStats,
       bodies,
-      options.storeProofs ?? true,
       options.maxMempoolTxs ?? DEFAULT_MAX_MEMPOOL_TXS,
     );
     const highest = [...txOrder.getKeys({reverse: true, limit: 1})][0];
@@ -336,6 +335,16 @@ export class BlockStore {
 
   hasNoteDelta(blockId: string): boolean {
     return this.noteDeltas.get(blockId) !== undefined;
+  }
+
+  /** Note delta recorded for `blockId`, copied out of LMDB. */
+  getNoteDelta(blockId: string): NoteDelta | undefined {
+    const delta = this.noteDeltas.get(blockId);
+    if (!delta) return undefined;
+    return {
+      spent: [...delta.spent],
+      created: delta.created.map(note => ({...note})),
+    };
   }
 
   getCanonicalId(height: bigint): string | undefined {
@@ -403,12 +412,52 @@ export class BlockStore {
 
   getTip(): Tip | undefined {
     const stored = this.meta.get('tip');
-    if (!stored) return undefined;
+    if (!stored || !('accumulatedWork' in stored)) return undefined;
     return {
       blockId: stored.blockId,
       height: BigInt(stored.height),
       accumulatedWork: BigInt(stored.accumulatedWork),
     };
+  }
+
+  /** Last consecutively deep-verified canonical block, if any. */
+  getVerified(): VerifiedTip | undefined {
+    const stored = this.meta.get('verified');
+    if (!stored || 'accumulatedWork' in stored) return undefined;
+    return {blockId: stored.blockId, height: BigInt(stored.height)};
+  }
+
+  /** Persist the deep-verification watermark. */
+  setVerified(tip: VerifiedTip): void {
+    this.env.transactionSync(() => {
+      void this.meta.put('verified', {
+        blockId: tip.blockId,
+        height: tip.height.toString(),
+      });
+    });
+    this.bump();
+  }
+
+  /**
+   * Keep the verified watermark on the canonical chain. If the marked block
+   * left the chain, walk its parents back to the highest ancestor that remains.
+   */
+  rewindVerified(): void {
+    const stored = this.getVerified();
+    if (!stored) return;
+    if (this.getCanonicalId(stored.height) === stored.blockId) return;
+    let header = this.getHeader(stored.blockId);
+    while (header) {
+      if (this.getCanonicalId(header.height) === header.blockId) {
+        this.setVerified({blockId: header.blockId, height: header.height});
+        return;
+      }
+      header = this.getHeader(header.parent);
+    }
+    this.env.transactionSync(() => {
+      void this.meta.remove('verified');
+    });
+    this.bump();
   }
 
   // --- mempool (heard transactions) ---
@@ -498,10 +547,8 @@ export class BlockStore {
    */
   putBlock(page: Page, body: Uint8Array): boolean {
     if (!this.has(page.blockId)) {
-      // Optionally prune the ~116KB STARK proof from the stored body.
-      const toStore = this.storeProofs ? body : stripPageProof(body);
       // Body-first: durable in static files before the index references it.
-      const locator = this.bodies.append(toStore);
+      const locator = this.bodies.append(body);
       const header = encodeHeader(headerFromPage(page));
       this.env.transactionSync(() => {
         void this.headers.put(page.blockId, header);
@@ -520,9 +567,7 @@ export class BlockStore {
   putBlockRange(blocks: readonly {page: Page; body: Uint8Array}[]): number {
     const fresh = blocks.filter(block => !this.has(block.page.blockId));
     if (fresh.length === 0) return 0;
-    const bodies = fresh.map(block =>
-      this.storeProofs ? block.body : stripPageProof(block.body),
-    );
+    const bodies = fresh.map(block => block.body);
     const locators = this.bodies.appendMany(bodies);
     this.env.transactionSync(() => {
       fresh.forEach((block, i) => {
@@ -591,6 +636,7 @@ export class BlockStore {
         }
       }
     });
+    this.rewindVerified();
     this.bump();
   }
 
@@ -616,6 +662,7 @@ export class BlockStore {
       });
       this.rewriteCanonical(header);
     });
+    if (reorg) this.rewindVerified();
     this.bump();
     return {stored: isNew, newTip: true, reorg};
   }
@@ -666,8 +713,8 @@ export class BlockStore {
   }
 
   /**
-   * Apply a block's note delta and remember the decoded transactions.
-   * Idempotent per block id. Caller has already checked the spends.
+   * Remember decoded transactions for a stored block.
+   * Idempotent per block id. Spend checks run later with proof verification.
    */
   indexTransactions(records: readonly TxRecord[]): void {
     this.env.transactionSync(() => {

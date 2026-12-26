@@ -37,8 +37,6 @@ export interface NodeConfig {
   readonly listen?: string[];
   /** Override the consensus validator (default: {@link IndexValidator}). */
   readonly validator?: Validator;
-  /** Keep full block bodies incl. STARK proofs (default false — strip them). */
-  readonly storeProofs?: boolean;
   /** Mempool cap (FIFO eviction); 0 = unbounded. */
   readonly maxMempoolTxs?: number;
 }
@@ -60,18 +58,12 @@ export const createRoseNode = async (
   events: TipFollowerEvents = {},
 ): Promise<RoseNode> => {
   const store = BlockStore.open(config.dataDir, {
-    ...(config.storeProofs !== undefined
-      ? {storeProofs: config.storeProofs}
-      : {}),
     ...(config.maxMempoolTxs !== undefined
       ? {maxMempoolTxs: config.maxMempoolTxs}
       : {}),
   });
   const tip = store.getTip();
-  log.debug(
-    `store ${config.dataDir} tip=${tip ? `#${tip.height}` : 'none'} ` +
-      `proofs=${config.storeProofs !== false}`,
-  );
+  log.debug(`store ${config.dataDir} tip=${tip ? `#${tip.height}` : 'none'}`);
   const peerStats: PeerStatsPersistHandle = startPeerStatsPersist(store);
   const validator = config.validator ?? new IndexValidator();
   const follower = new TipFollower(store, validator, events);

@@ -17,6 +17,7 @@ import {
   type HeardTx,
   type Page,
 } from '../primitives/index.js';
+import {verifyIncomingBlock} from '../consensus/incoming.js';
 import {indexPageTransactions} from '../consensus/tx/decode.js';
 import type {AcceptResult, BlockStore} from '../storage/index.js';
 import {log, shortId} from '../log.js';
@@ -119,7 +120,15 @@ export class TipFollower {
     );
 
     const parent = this.store.getHeader(page.parent);
-    const validation = this.validator.validate(page, parent, this.store);
+    const validation = verifyIncomingBlock(
+      message,
+      page,
+      parent,
+      this.store,
+      [],
+      undefined,
+      this.validator,
+    );
     if (!validation.ok) {
       this.events.onRejected?.(page, validation);
       return;

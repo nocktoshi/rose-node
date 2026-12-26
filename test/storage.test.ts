@@ -187,6 +187,7 @@ describe('BlockStore', () => {
       'lock-a.note-1',
     ]);
     expect(store.notesForLock('lock-b')).toEqual([]);
+    expect(store.getNoteDelta('b0')?.created[0]?.name).toBe('lock-a.note-1');
   });
 
   it('persists peer stats across reopen', async () => {
@@ -280,5 +281,39 @@ describe('BlockStore', () => {
     expect(store.getCanonicalId(2n)).toBeUndefined();
     expect(store.getTip()?.blockId).toBe('b0');
     expect(store.getHighestCanonicalHeight()).toBe(0n);
+  });
+
+  it('persists the deep-verification watermark across reopen', async () => {
+    store.acceptBlock(
+      mkPage({blockId: 'b0', height: 0n, accumulatedWork: 10n}),
+      body('b0'),
+    );
+    store.acceptBlock(
+      mkPage({blockId: 'b1', parent: 'b0', height: 1n, accumulatedWork: 20n}),
+      body('b1'),
+    );
+    store.setVerified({blockId: 'b1', height: 1n});
+    await store.close();
+
+    store = BlockStore.open(dir);
+    expect(store.getVerified()).toEqual({blockId: 'b1', height: 1n});
+  });
+
+  it('rewinds the verification watermark when the marked block leaves the chain', () => {
+    store.acceptBlock(
+      mkPage({blockId: 'b0', height: 0n, accumulatedWork: 10n}),
+      body('b0'),
+    );
+    store.acceptBlock(
+      mkPage({blockId: 'b1', parent: 'b0', height: 1n, accumulatedWork: 20n}),
+      body('b1'),
+    );
+    store.acceptBlock(
+      mkPage({blockId: 'b2', parent: 'b1', height: 2n, accumulatedWork: 30n}),
+      body('b2'),
+    );
+    store.setVerified({blockId: 'b2', height: 2n});
+    store.truncateAfter(0n);
+    expect(store.getVerified()).toEqual({blockId: 'b0', height: 0n});
   });
 });

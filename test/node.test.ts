@@ -5,15 +5,12 @@ import {fileURLToPath} from 'node:url';
 import {
   atom,
   cons,
-  digestFromBelts,
-  digestToBase58,
   jamTree,
   UBig,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {IndexValidator} from '../src/consensus/index.js';
-import {indexPageTransactions} from '../src/consensus/tx/decode.js';
 import {
   parseHeardBlock,
   parseHeardTx,
@@ -67,28 +64,13 @@ describe.skipIf(!hasFixture)('TipFollower ingest — real mainnet block', () => 
 });
 
 describe.skipIf(!hasFixture)(
-  'BlockStore proof-stripping — real mainnet block',
+  'BlockStore proof retention — real mainnet block',
   () => {
     const message = hasFixture ? readFileSync(fixture) : new Uint8Array();
 
-    it('strips proofs by default but keeps a valid, smaller body', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'rose-node-strip-'));
-      const store = BlockStore.open(dir, {storeProofs: false});
-      const page = parseHeardBlock(message);
-      store.acceptBlock(page, message);
-
-      const stored = store.getBody(page.blockId)!;
-      expect(stored.length).toBeLessThan(message.length / 10);
-      // Still a valid block body resolving to the same id.
-      expect(parseHeardBlock(stored).blockId).toBe(page.blockId);
-
-      await store.close();
-      rmSync(dir, {recursive: true, force: true});
-    });
-
-    it('keeps the full body when storeProofs is true', async () => {
+    it('keeps the full body including the proof', async () => {
       const dir = mkdtempSync(join(tmpdir(), 'rose-node-keep-'));
-      const store = BlockStore.open(dir, {storeProofs: true});
+      const store = BlockStore.open(dir);
       const page = parseHeardBlock(message);
       store.acceptBlock(page, message);
 
@@ -142,13 +124,6 @@ const digestNoun = (
   e: bigint,
 ): NounTree =>
   cons(belt(a), cons(belt(b), cons(belt(c), cons(belt(d), belt(e)))));
-const digestId = (
-  a: bigint,
-  b: bigint,
-  c: bigint,
-  d: bigint,
-  e: bigint,
-): string => digestToBase58(digestFromBelts([a, b, c, d, e]));
 const cord = (text: string): NounTree => {
   let value = 0n;
   for (let i = text.length - 1; i >= 0; i--) {
@@ -202,7 +177,7 @@ describe('TipFollower follow gate', () => {
     rmSync(dir, {recursive: true, force: true});
   });
 
-  it('stores the next parent-linked block once the prefix is complete', () => {
+  it('does not store a parent-linked block whose proof is missing', () => {
     const genesis = heardV0(
       [1n, 1n, 1n, 1n, 1n],
       [9n, 9n, 9n, 9n, 9n],
@@ -210,18 +185,20 @@ describe('TipFollower follow gate', () => {
       10n,
     );
     const next = heardV0([2n, 2n, 2n, 2n, 2n], [1n, 1n, 1n, 1n, 1n], 1n, 20n);
-    const follower = new TipFollower(store, new IndexValidator());
+    const rejected: string[] = [];
+    const follower = new TipFollower(store, new IndexValidator(), {
+      onRejected: (_page, validation) => {
+        rejected.push(validation.reason ?? 'rejected');
+      },
+    });
 
     follower.handleGossip(genesis, ctx);
-    expect(store.getTip()?.height).toBe(0n);
-    expect(store.getCanonicalId(0n)).toBe(digestId(1n, 1n, 1n, 1n, 1n));
-
-    const page0 = parseHeardBlock(genesis);
-    indexPageTransactions(store, page0);
+    expect(store.getTip()).toBeUndefined();
+    expect(store.getCanonicalId(0n)).toBeUndefined();
+    expect(rejected).toEqual(['proof missing']);
 
     follower.handleGossip(next, ctx);
-    expect(store.getTip()?.height).toBe(1n);
-    expect(store.getCanonicalId(1n)).toBe(digestId(2n, 2n, 2n, 2n, 2n));
-    expect(follower.networkTipHeight).toBe(1n);
+    expect(store.getTip()).toBeUndefined();
+    expect(follower.networkTipHeight).toBeNull();
   });
 });
