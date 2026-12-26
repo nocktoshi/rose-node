@@ -18,6 +18,7 @@
 
 import {open, type Database, type RootDatabase} from 'lmdb';
 import {join} from 'node:path';
+import type {NoteData} from '@nockchain/rose-ts';
 import type {TxRecord} from '../consensus/tx/record.js';
 import {type Page, type PuzzleKind} from '../primitives/page.js';
 import {StaticFiles, type BodyLocator} from './static-files.js';
@@ -135,7 +136,12 @@ export interface NoteRecord {
   readonly assets: string;
   readonly origin: string;
   readonly lockFirst: string;
+  /**
+   * `hash(note)`. After Logos, every v1 `%1` seed must echo this value.
+   * Pre-activation pages keep the earlier spend rules.
+   */
   readonly parentHash: string;
+  readonly noteData?: NoteData;
   readonly coinbase: boolean;
   readonly sourceTx: string;
 }

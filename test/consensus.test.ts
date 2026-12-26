@@ -110,6 +110,13 @@ describe('spend rules', () => {
     expect(
       checkSpend({
         ...base,
+        height: 125_999n,
+        seedParentHashes: ['other'],
+      }).ok,
+    ).toBe(true);
+    expect(
+      checkSpend({
+        ...base,
         height: 170_000n,
         origin: 169_950n,
         fundNote: true,

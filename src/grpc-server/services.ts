@@ -12,12 +12,13 @@ import {
   UBig,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
-import {rawTxFromProtobuf, type RawTxV1} from '@nockchain/rose-ts';
+import {jam, rawTxFromProtobuf, type RawTxV1} from '@nockchain/rose-ts';
 import {checkSpend} from '../consensus/tx/spend.js';
 import {
   balanceLocks,
   decodeHeardTx,
   decodeRawTxV1,
+  hashNoteRecord,
   heardTxMessage,
   noteKey,
 } from '../consensus/tx/decode.js';
@@ -71,7 +72,12 @@ const noteEntry = (note: NoteRecord) => {
         version: {value: 1},
         origin_page: {value: note.origin},
         name,
-        note_data: {entries: []},
+        note_data: {
+          entries: (note.noteData ?? []).map(([key, noun]) => ({
+            key,
+            blob: [...jam(noun)],
+          })),
+        },
         assets: {value: note.assets},
       },
     },
@@ -196,7 +202,7 @@ export const dispatchWallet = (
         origin: BigInt(note.origin || '0'),
         lockFirst: note.lockFirst,
         assets: BigInt(note.assets || '0'),
-        parentHash: note.parentHash,
+        parentHash: hashNoteRecord(note),
         seedParentHashes: spend.seeds.map(seed => seed.parent_hash),
         seedWords: BigInt(spend.seeds.length),
         witnessWords: 1n,

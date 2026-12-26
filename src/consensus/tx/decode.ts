@@ -20,17 +20,21 @@ import {
 } from '@nockchain/rose-ts/internal';
 import {
   hashSeedsV1Digest,
+  lockFromList,
   lockHash,
   nameV1,
+  noteHash,
   pkhSingle,
   rawTxTotalFees,
   rawTxV1Outputs,
   spendConditionNewPkh,
   txEngineSettingsV1BythosDefault,
+  type Digest,
   type NoteData,
   type NoteV1,
   type RawTxV1,
 } from '@nockchain/rose-ts';
+import {COINBASE_TIMELOCK} from '../constants.js';
 import type {Page} from '../../primitives/page.js';
 import type {BlockStore, NoteRecord} from '../../storage/provider.js';
 import type {TxRecord} from './record.js';
@@ -262,15 +266,15 @@ const recordsFromSpends = (
     const assets = seeds.reduce((sum, seed) => sum + seed.gift, 0n);
     outputTotal += assets;
     const name = noteKey(named.first, named.last);
-    created.push({
-      name,
-      assets: assets.toString(),
-      origin: page?.height.toString() ?? '0',
-      lockFirst: named.first,
-      parentHash: seeds[0]?.parent ?? '',
-      coinbase: false,
-      sourceTx: txId,
-    });
+    const noteData = mergeNoteData(seeds.map(seed => seed.noteData));
+    const note: NoteV1 = {
+      version: 1,
+      origin_page: page ? Number(page.height) : 0,
+      name: named,
+      note_data: noteData,
+      assets: assets.toString() as NoteV1['assets'],
+    };
+    created.push(recordFromNote(note, txId, false));
     outputs.push({
       noteName: name,
       amount: assets.toString(),
@@ -358,15 +362,16 @@ export const decodeRawTxV1 = (
       signers: [] as string[],
     };
   });
-  const created: NoteRecord[] = notes.map(note => ({
-    name: noteKey(note.name.first, note.name.last),
-    assets: String(note.assets),
-    origin: page?.height.toString() ?? String(note.origin_page),
-    lockFirst: note.name.first,
-    parentHash: '',
-    coinbase: false,
-    sourceTx: raw.id,
-  }));
+  const created: NoteRecord[] = notes.map(note =>
+    recordFromNote(
+      {
+        ...note,
+        origin_page: page ? Number(page.height) : note.origin_page,
+      },
+      raw.id,
+      false,
+    ),
+  );
   const outputTotal = created.reduce(
     (sum, note) => sum + BigInt(note.assets),
     0n,
@@ -394,16 +399,97 @@ export const decodeRawTxV1 = (
   };
 };
 
+const mergeNoteData = (entries: NoteData[]): NoteData => {
+  const map = new Map<string, NoteData[number][1]>();
+  for (const data of entries) {
+    for (const [key, value] of data) map.set(key, value);
+  }
+  return [...map.entries()];
+};
+
+const recordFromNote = (
+  note: NoteV1,
+  sourceTx: string,
+  coinbase: boolean,
+): NoteRecord => ({
+  name: noteKey(note.name.first, note.name.last),
+  assets: String(note.assets),
+  origin: String(note.origin_page),
+  lockFirst: note.name.first,
+  parentHash: noteHash(note),
+  noteData: note.note_data,
+  coinbase,
+  sourceTx,
+});
+
+/** Hash a stored note the same way a seed's parent-hash is checked. */
+export const hashNoteRecord = (note: NoteRecord): string => {
+  const [first, last] = note.name.split('.');
+  if (!first || !last) return note.parentHash;
+  try {
+    return noteHash({
+      version: 1,
+      origin_page: Number(note.origin || '0'),
+      name: {first, last, _sig: 0},
+      note_data: note.noteData ?? [],
+      assets: note.assets as NoteV1['assets'],
+    });
+  } catch {
+    return note.parentHash;
+  }
+};
+
+const coinbaseNote = (
+  page: Page,
+  lockId: string,
+  coins: bigint,
+): NoteRecord => {
+  const lock = lockFromList([
+    spendConditionNewPkh(pkhSingle(lockId as Digest)),
+    [
+      {
+        tag: 'tim',
+        rel: {min: Number(COINBASE_TIMELOCK), max: null},
+        abs: {min: null, max: null},
+      },
+    ],
+  ]);
+  const name = nameV1(lockHash(lock), {
+    hash: page.parent,
+    is_coinbase: true,
+  });
+  return recordFromNote(
+    {
+      version: 1,
+      origin_page: Number(page.height),
+      name,
+      note_data: [],
+      assets: coins.toString() as NoteV1['assets'],
+    },
+    '',
+    true,
+  );
+};
+
 export const coinbaseNotes = (page: Page): NoteRecord[] =>
-  (page.coinbase ?? []).map(entry => ({
-    name: `${page.blockId}:${entry.id}`,
-    assets: entry.coins.toString(),
-    origin: page.height.toString(),
-    lockFirst: entry.id,
-    parentHash: '',
-    coinbase: true,
-    sourceTx: '',
-  }));
+  (page.coinbase ?? []).map(entry => {
+    if (page.version === 1) {
+      try {
+        return coinbaseNote(page, entry.id, entry.coins);
+      } catch {
+        // Fall through to the stub record when the lock id is not a digest.
+      }
+    }
+    return {
+      name: `${page.blockId}:${entry.id}`,
+      assets: entry.coins.toString(),
+      origin: page.height.toString(),
+      lockFirst: entry.id,
+      parentHash: '',
+      coinbase: true,
+      sourceTx: '',
+    };
+  });
 
 const stubRecord = (txId: string, page: Page): TxRecord => ({
   txId,

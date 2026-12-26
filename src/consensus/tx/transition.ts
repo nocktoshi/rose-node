@@ -15,7 +15,7 @@ import type {BlockStore, NoteRecord} from '../../storage/provider.js';
 import {coinbaseConserves} from '../coinbase.js';
 import {BYTHOS_HEIGHT, FUND_NOTE_FIRSTNAME} from '../constants.js';
 import type {ValidationResult} from '../validator.js';
-import {decodeHeardTx} from './decode.js';
+import {decodeHeardTx, hashNoteRecord} from './decode.js';
 import {checkSpend} from './spend.js';
 
 const fail = (reason: string): ValidationResult => ({ok: false, reason});
@@ -220,7 +220,7 @@ export const verifyBlockTransition = (
         origin: BigInt(note.origin),
         lockFirst: note.lockFirst,
         assets: BigInt(note.assets),
-        parentHash: note.parentHash,
+        parentHash: hashNoteRecord(note),
         seedParentHashes: spend.parents,
         seedWords,
         witnessWords: spend.witnessLeaves,

@@ -84,6 +84,12 @@ describe('heard-tx decoder', () => {
       `${first}.BjT8i2H3CmEtt4HKJqt4ygg6rj4d1XEqeVTjHQGfCAmXej74KD5GtBR`,
     );
     expect(decoded?.created[0]?.assets).toBe('2621194240');
+    expect(decoded?.created[0]?.parentHash).toBe(
+      '2AeXtmx7cgLSEAVticVFmv8A5tpPJ97CAvrw4QDWqK4jKr6KQpdXmwg',
+    );
+    expect(decoded?.created[0]?.parentHash).not.toBe(
+      'HzphTxcFcodeeKpgyuZAq4ebuJTfE8qTVjHMLDR6EGN3En9KeqHASe',
+    );
     expect(decoded?.record.sizeBytes).toBe(4760);
     expect(decoded?.record.totalOutput).toBe('2621194240');
     expect(balanceLocks(address)).toContain(first);
