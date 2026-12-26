@@ -1,6 +1,6 @@
 {
   "name": "@nockchain/rose-node",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "TypeScript Nockchain indexing node (Reth-style) built on @nockchain/rose-ts",
   "author": "Nocktoshi <nocktoshi@nockchain.net>",
   "license": "GPL-3.0",
@@ -45,7 +45,7 @@
     "@libp2p/kad-dht": "16.4.15",
     "@libp2p/ping": "3.1.21",
     "@multiformats/multiaddr": "13.0.3",
-    "@nockchain/rose-ts": "1.1.0",
+    "@nockchain/rose-ts": "1.1.1",
     "cborg": "7.0.1",
     "libp2p": "3.6.2",
     "lmdb": "3.5.12",
