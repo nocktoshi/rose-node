@@ -67,20 +67,30 @@ const noteEntry = (note: NoteRecord) => {
   };
   return {
     name,
-    note: {
-      v1: {
-        version: {value: 1},
-        origin_page: {value: note.origin},
-        name,
-        note_data: {
-          entries: (note.noteData ?? []).map(([key, noun]) => ({
-            key,
-            blob: [...jam(noun)],
-          })),
-        },
-        assets: {value: note.assets},
-      },
-    },
+    note:
+      note.version === 0
+        ? {
+            legacy: {
+              version: {value: 0},
+              origin_page: {value: note.origin},
+              name,
+              assets: {value: note.assets},
+            },
+          }
+        : {
+            v1: {
+              version: {value: 1},
+              origin_page: {value: note.origin},
+              name,
+              note_data: {
+                entries: (note.noteData ?? []).map(([key, noun]) => ({
+                  key,
+                  blob: [...jam(noun)],
+                })),
+              },
+              assets: {value: note.assets},
+            },
+          },
   };
 };
 
@@ -209,6 +219,7 @@ export const dispatchWallet = (
         fee: BigInt(spend.fee),
         gifts,
         fundNote: note.coinbase && note.lockFirst.length > 0,
+        noteVersion: note.version === 0 ? 0 : 1,
       });
       if (!checked.ok) {
         return {

@@ -94,6 +94,48 @@ describe('heard-tx decoder', () => {
     expect(decoded?.record.totalOutput).toBe('2621194240');
     expect(balanceLocks(address)).toContain(first);
   });
+
+  it('decodes a v0 raw transaction and births its output notes', () => {
+    const zero = belt(0n);
+    const one = belt(1n);
+    const lock = cons(one, cons(digest(7n, 7n, 7n, 7n, 7n), cons(zero, zero)));
+    const parent = digest(4n, 4n, 4n, 4n, 4n);
+    const seed = cons(zero, cons(lock, cons(zero, cons(belt(10n), parent))));
+    const seeds = cons(seed, cons(zero, zero));
+    const spend = cons(zero, cons(seeds, belt(1n)));
+    const name = cons(
+      digest(1n, 1n, 1n, 1n, 1n),
+      cons(digest(2n, 2n, 2n, 2n, 2n), zero),
+    );
+    const source = cons(digest(3n, 3n, 3n, 3n, 3n), one);
+    const note = cons(
+      cons(zero, cons(belt(5n), zero)),
+      cons(name, cons(lock, cons(source, belt(11n)))),
+    );
+    const input = cons(note, spend);
+    const inputs = cons(cons(name, input), cons(zero, zero));
+    const raw = cons(
+      digest(9n, 9n, 9n, 9n, 9n),
+      cons(inputs, cons(zero, belt(1n))),
+    );
+    const message = jamTree(cons(cord('heard-tx'), raw));
+    const decoded = decodeHeardTx(message, {
+      blockId: 'block',
+      height: 5629n,
+      timestamp: 10n,
+    });
+    expect(decoded).not.toBeNull();
+    expect(decoded?.record.version).toBe(0);
+    expect(decoded?.record.txId).toBe(
+      digestToBase58(digestFromBelts([9n, 9n, 9n, 9n, 9n])),
+    );
+    expect(decoded?.spent).toHaveLength(1);
+    expect(decoded?.created).toHaveLength(1);
+    expect(decoded?.created[0]?.version).toBe(0);
+    expect(decoded?.created[0]?.assets).toBe('10');
+    expect(decoded?.created[0]?.origin).toBe('5629');
+    expect(decoded?.created[0]?.parentHash).toMatch(/^[1-9A-HJ-NP-Za-km-z]+$/);
+  });
 });
 
 describe('wallet and peek dispatch', () => {

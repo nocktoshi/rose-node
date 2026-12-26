@@ -1,6 +1,6 @@
 {
   "name": "@nockchain/rose-node",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "TypeScript Nockchain indexing node (Reth-style) built on @nockchain/rose-ts",
   "author": "Nocktoshi <nocktoshi@nockchain.net>",
   "license": "GPL-3.0",

@@ -40,9 +40,11 @@ import {
 export type PuzzleKind = 'zk' | 'ai' | 'none';
 
 export interface CoinbaseEntry {
-  /** Base58 lock hash (v1) or pubkey (v0). */
+  /** Base58 lock hash (v1) or hash of the v0 lock. */
   readonly id: string;
   readonly coins: bigint;
+  /** v0 coinbase lock noun (`sig`). Absent on v1 pages. */
+  readonly lockNoun?: NounTree;
 }
 
 /** Gossip announcement head tags (`[%heard-block page]`, etc.). */
@@ -208,7 +210,11 @@ export const parsePage = (page: NounTree): Page => {
   walkZtree(coinbase, item => {
     if (item.tag === 'atom') return;
     const [key, val] = asCell(item);
-    coinbaseEntries.push({id: entryId(key), coins: asAtom(val)});
+    coinbaseEntries.push({
+      id: entryId(key),
+      coins: asAtom(val),
+      ...(v1 ? {} : {lockNoun: key}),
+    });
   });
   const classified = classifyPow(pow);
 

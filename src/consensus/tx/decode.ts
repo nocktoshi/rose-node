@@ -38,6 +38,7 @@ import {COINBASE_TIMELOCK} from '../constants.js';
 import type {Page} from '../../primitives/page.js';
 import type {BlockStore, NoteRecord} from '../../storage/provider.js';
 import type {TxRecord} from './record.js';
+import {coinbaseNoteV0, decodeRawTxV0, isV0RawTx} from './v0.js';
 
 export interface DecodedTx {
   readonly record: TxRecord;
@@ -300,7 +301,7 @@ const recordsFromSpends = (
   };
 };
 
-/** Decode a jammed `[%heard-tx raw-tx]`, or null when the noun is not v1. */
+/** Decode a jammed `[%heard-tx raw-tx]`, or null when the noun is not a tx. */
 export const decodeHeardTx = (
   message: Uint8Array,
   page: Pick<Page, 'blockId' | 'height' | 'timestamp'> | null = null,
@@ -310,6 +311,9 @@ export const decodeHeardTx = (
     if (!noun || noun.tag === 'atom') return null;
     const raw =
       noun.head.tag === 'atom' && asAtom(noun.head) !== 1n ? noun.tail : noun;
+    if (isV0RawTx(raw)) {
+      return decodeRawTxV0(raw, jamTree(raw).byteLength * 8, page);
+    }
     const [head, tail] = asCell(raw);
     if (head.tag !== 'atom' || asAtom(head) !== 1n) return null;
     const [idNoun, spendsNoun] = asCell(tail);
@@ -424,6 +428,7 @@ const recordFromNote = (
 
 /** Hash a stored note the same way a seed's parent-hash is checked. */
 export const hashNoteRecord = (note: NoteRecord): string => {
+  if (note.version === 0) return note.parentHash;
   const [first, last] = note.name.split('.');
   if (!first || !last) return note.parentHash;
   try {
@@ -478,6 +483,13 @@ export const coinbaseNotes = (page: Page): NoteRecord[] =>
         return coinbaseNote(page, entry.id, entry.coins);
       } catch {
         // Fall through to the stub record when the lock id is not a digest.
+      }
+    }
+    if (page.version === 0 && entry.lockNoun) {
+      try {
+        return coinbaseNoteV0(page, entry.lockNoun, entry.coins);
+      } catch {
+        // Fall through when the v0 lock noun is not a spendable sig.
       }
     }
     return {

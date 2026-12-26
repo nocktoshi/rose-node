@@ -144,6 +144,13 @@ export interface NoteRecord {
   readonly noteData?: NoteData;
   readonly coinbase: boolean;
   readonly sourceTx: string;
+  /** 0 for a v0 note, 1 for a v1 note. Defaults to 1 on older records. */
+  readonly version?: 0 | 1;
+  readonly v0?: {
+    readonly lockNoun: unknown;
+    readonly sourceHash: string;
+    readonly timelockNoun: unknown;
+  };
 }
 
 export interface NoteDelta {

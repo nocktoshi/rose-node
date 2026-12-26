@@ -117,6 +117,14 @@ describe('spend rules', () => {
     expect(
       checkSpend({
         ...base,
+        height: 5_629n,
+        noteVersion: 0,
+        seedParentHashes: ['other'],
+      }).reason,
+    ).toBe('v1-spend-0-verify-failed');
+    expect(
+      checkSpend({
+        ...base,
         height: 170_000n,
         origin: 169_950n,
         fundNote: true,

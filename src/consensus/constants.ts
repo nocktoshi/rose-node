@@ -5,6 +5,7 @@
 
 import {PRIME} from '@nockchain/rose-ts/internal';
 
+export const FIRST_MONTH_COINBASE_MIN = 4_383n;
 export const PROOF_V1_HEIGHT = 6_750n;
 export const PROOF_V2_HEIGHT = 12_000n;
 export const BYTHOS_HEIGHT = 54_000n;

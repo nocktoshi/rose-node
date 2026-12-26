@@ -16,6 +16,7 @@ import {coinbaseConserves} from '../coinbase.js';
 import {BYTHOS_HEIGHT, FUND_NOTE_FIRSTNAME} from '../constants.js';
 import type {ValidationResult} from '../validator.js';
 import {decodeHeardTx, hashNoteRecord} from './decode.js';
+import {isV0RawTx, parseV0Spends} from './v0.js';
 import {checkSpend} from './spend.js';
 
 const fail = (reason: string): ValidationResult => ({ok: false, reason});
@@ -97,6 +98,7 @@ const parseSpends = (message: Uint8Array): SpendCheck[] | null => {
     if (!noun || noun.tag === 'atom') return null;
     const raw =
       noun.head.tag === 'atom' && asAtom(noun.head) !== 1n ? noun.tail : noun;
+    if (isV0RawTx(raw)) return parseV0Spends(raw);
     const [head, tail] = asCell(raw);
     if (head.tag !== 'atom' || asAtom(head) !== 1n) return null;
     const [, spendsNoun] = asCell(tail);
@@ -227,6 +229,7 @@ export const verifyBlockTransition = (
         fee: spend.fee,
         gifts: spend.gifts,
         fundNote: note.lockFirst === FUND_NOTE_FIRSTNAME,
+        noteVersion: note.version === 0 ? 0 : 1,
       });
       if (!result.ok) return fail(result.reason ?? 'spend rejected');
       fees += spend.fee;
