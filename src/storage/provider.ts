@@ -475,6 +475,18 @@ export class BlockStore {
 
   // --- mempool (heard transactions) ---
 
+  /** Replace the stored gossip frame for a transaction already in the mempool. */
+  replaceTx(txId: string, body: Uint8Array): void {
+    if (this.txs.get(txId) === undefined) {
+      this.putTx(txId, body);
+      return;
+    }
+    this.env.transactionSync(() => {
+      void this.txs.put(txId, body);
+    });
+    this.bump();
+  }
+
   /** Index a heard transaction (tx-id → raw gossip frame). Returns true if new. */
   putTx(txId: string, body: Uint8Array): boolean {
     if (this.txs.get(txId) !== undefined) return false;

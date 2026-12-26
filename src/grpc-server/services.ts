@@ -12,7 +12,13 @@ import {
   UBig,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
-import {jam, rawTxFromProtobuf, type RawTxV1} from '@nockchain/rose-ts';
+import {
+  jam,
+  rawTxFromProtobuf,
+  rawTxV1CalcId,
+  rawTxV1ToNoun,
+  type RawTxV1,
+} from '@nockchain/rose-ts';
 import {checkSpend} from '../consensus/tx/spend.js';
 import {
   balanceLocks,
@@ -234,21 +240,16 @@ export const dispatchWallet = (
       raw,
       JSON.stringify(body.raw_tx ?? {}).length,
     );
-    const belts = digestFromBase58(decoded.record.txId);
-    const idNoun = cons(
-      atom(UBig.from(belts[0])),
-      cons(
-        atom(UBig.from(belts[1])),
-        cons(
-          atom(UBig.from(belts[2])),
-          cons(atom(UBig.from(belts[3])), atom(UBig.from(belts[4]))),
+    if (raw.id !== rawTxV1CalcId(raw)) {
+      return {
+        response: errorStatus(
+          'ERROR_CODE_INVALID_REQUEST',
+          'raw transaction id does not match its spends',
         ),
-      ),
-    );
-    const message = heardTxMessage(
-      cons(atom(UBig.from(1n)), cons(idNoun, atom(UBig.zero()))),
-    );
-    store.putTx(decoded.record.txId, message);
+      };
+    }
+    const message = heardTxMessage(rawTxV1ToNoun(raw));
+    store.replaceTx(decoded.record.txId, message);
     store.indexTransactions([decoded.record]);
     void runtime.broadcast(message);
     runtime.emit(message);
