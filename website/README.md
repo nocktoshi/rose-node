@@ -31,6 +31,9 @@ grpcurl rpc.nockchain.net:443 list
 
 grpcurl -d '{"page":{"client_page_items_limit":10}}' \
   rpc.nockchain.net:443 nockchain.public.v2.NockchainBlockService/GetBlocks
+
+grpcurl -d '{"height":0}' \
+  rpc.nockchain.net:443 nockchain.public.v2.NockchainBlockService/GetBlockProof
 ```
 
 Copy-paste examples for the wallet, block, metrics, and peer RPCs are on `/`.

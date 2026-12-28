@@ -320,6 +320,28 @@ export class NockchainGrpcService {
     );
   }
 
+  static async getBlockProof(request: {
+    height?: number;
+    blockId?: string;
+  }): Promise<any> {
+    const protoRequest = new nockchain_pb.GetBlockProofRequest();
+
+    if (request.height !== undefined) {
+      protoRequest.setHeight(request.height);
+    } else if (request.blockId) {
+      const blockId = new common_pb.Base58Hash();
+      blockId.setHash(request.blockId);
+      protoRequest.setBlockId(blockId);
+    }
+
+    return NockchainGrpcService.makeUnaryCall(
+      BASE_URL + '/nockchain.public.v2.NockchainBlockService/GetBlockProof',
+      protoRequest,
+      nockchain_pb.GetBlockProofResponse,
+      LONG_TIMEOUT,
+    );
+  }
+
   static async getTransactionBlock(request: {txId: string}): Promise<any> {
     const protoRequest = new nockchain_pb.GetTransactionBlockRequest();
 

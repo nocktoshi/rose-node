@@ -36,7 +36,7 @@ Verified live against mainnet:
   offline chain-consistency check and an optional gRPC oracle cross-check
   remain available.
 - **gRPC server** — serves the node's public v2 `NockchainBlockService`
-  (`GetBlocks`, `GetBlockDetails`, `GetTransactionBlock`,
+  (`GetBlocks`, `GetBlockDetails`, `GetBlockProof`, `GetTransactionBlock`,
   `GetTransactionDetails`) from the index, byte-compatible with the real
   node's protobufs, over both standard gRPC (HTTP/2) and **grpc-web + CORS**
   for browser clients.

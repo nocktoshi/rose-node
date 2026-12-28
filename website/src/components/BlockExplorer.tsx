@@ -34,6 +34,27 @@ const formatTimestamp = (value: unknown): string => {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 };
 
+const summarizeJam = (value: unknown) => {
+  if (typeof value !== 'string') return value;
+  return {
+    encoding: 'base64',
+    length: value.length,
+    preview: value.length > 48 ? `${value.slice(0, 48)}…` : value,
+  };
+};
+
+const summarizeBlockProof = (response: any) => {
+  const proof = response?.proof ?? response?.result?.proof;
+  if (!proof) return response;
+  const summarized = {
+    ...proof,
+    blockJam: summarizeJam(proof.blockJam ?? proof.block_jam),
+    proofJam: summarizeJam(proof.proofJam ?? proof.proof_jam),
+  };
+  if (response.proof) return {...response, proof: summarized};
+  return {...response, result: {...response.result, proof: summarized}};
+};
+
 const BlockExplorer: React.FC = () => {
   const [blocks, setBlocks] = useState<BlockEntry[]>([]);
   const [currentHeight, setCurrentHeight] = useState<number>(0);
@@ -107,6 +128,38 @@ const BlockExplorer: React.FC = () => {
     }
   };
 
+  const handleGetBlockProof = async () => {
+    const selector = blockHeight.trim() || blockId.trim();
+    if (!selector) {
+      setError('Please enter either a block height or block ID');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setResponse(null);
+
+    try {
+      const request: {height?: number; blockId?: string} = {};
+      if (blockHeight.trim()) {
+        request.height = parseInt(blockHeight.trim(), 10);
+      } else {
+        request.blockId = blockId.trim();
+      }
+
+      const next = await NockchainGrpcService.getBlockProof(request);
+      setResponse(summarizeBlockProof(next));
+    } catch (err) {
+      if (err instanceof GrpcError) {
+        setError(`gRPC Error: ${err.message}`);
+      } else {
+        setError(`Error: ${err}`);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleGetTransactionBlock = async () => {
     if (!txId.trim()) {
       setError('Please enter a transaction ID');
@@ -163,7 +216,11 @@ const BlockExplorer: React.FC = () => {
     <div>
       <div className="service-section">
         <h2>Block Explorer</h2>
-        <p>Explore blocks, transactions, and blockchain data.</p>
+        <p>
+          Explore blocks, transactions, and blockchain data. Get Block Proof
+          returns the stored jam and proof so a client can verify the block
+          itself.
+        </p>
 
         <div className="request-form">
           <h3>Recent Blocks</h3>
@@ -227,13 +284,22 @@ const BlockExplorer: React.FC = () => {
               placeholder="Enter block ID..."
             />
           </div>
-          <button
-            className="btn"
-            onClick={handleGetBlockDetails}
-            disabled={loading}
-          >
-            Get Block Details
-          </button>
+          <div style={{display: 'flex', gap: '1rem', flexWrap: 'wrap'}}>
+            <button
+              className="btn"
+              onClick={handleGetBlockDetails}
+              disabled={loading}
+            >
+              Get Block Details
+            </button>
+            <button
+              className="btn"
+              onClick={handleGetBlockProof}
+              disabled={loading}
+            >
+              Get Block Proof
+            </button>
+          </div>
         </div>
 
         <div className="request-form">

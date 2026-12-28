@@ -45,6 +45,15 @@ grpcurl -d '{"block_id":{"hash":"<base58 block id>"}}' \\
   ${RPC_HOST} nockchain.public.v2.NockchainBlockService/GetBlockDetails`,
   },
   {
+    title: 'GetBlockProof',
+    body: 'Return the stored block jam and proof jam for one block, by height or by block id. A client can cue the jam, recompute the block id, and verify the STARK or AI certificate itself. puzzle is zk or ai. The response includes large binary jams.',
+    code: `grpcurl -d '{"height":0}' \\
+  ${RPC_HOST} nockchain.public.v2.NockchainBlockService/GetBlockProof
+
+grpcurl -d '{"block_id":{"hash":"<base58 block id>"}}' \\
+  ${RPC_HOST} nockchain.public.v2.NockchainBlockService/GetBlockProof`,
+  },
+  {
     title: 'GetTransactionDetails',
     body: 'Full transaction detail by tx id.',
     code: `grpcurl -d '{"tx_id":{"hash":"<base58 tx id>"}}' \\
