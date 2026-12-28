@@ -23,6 +23,7 @@ import {
   walletV1Definition,
   walletV2Definition,
 } from './proto.js';
+import {reflectionDefinition} from './reflection.js';
 import {GrpcRuntime} from './runtime.js';
 
 export interface GrpcServerOptions {
@@ -70,7 +71,9 @@ export const startGrpcServer = async (
   }
 
   const reflection = new ReflectionService(
-    surface === 'public' ? publicPackageDefinition : privatePackageDefinition,
+    reflectionDefinition(
+      surface === 'public' ? publicPackageDefinition : privatePackageDefinition,
+    ),
   );
   reflection.addToServer(server);
 

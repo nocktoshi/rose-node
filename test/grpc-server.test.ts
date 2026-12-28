@@ -119,6 +119,67 @@ describe('gRPC server — NockchainBlockService.GetBlocks', () => {
     expect(services).toContain('nockchain.public.v2.NockchainService');
   });
 
+  it('advertises fully-qualified reflection types grpcurl can resolve', async () => {
+    const descriptor = (await import('protobufjs/ext/descriptor/index.js'))
+      .default;
+    const reflectionDef = protoLoader.loadSync(
+      join(
+        here,
+        '..',
+        'node_modules/@grpc/reflection/build/proto/grpc/reflection/v1/reflection.proto',
+      ),
+    );
+    const reflectionPkg = grpc.loadPackageDefinition(reflectionDef) as any;
+    const reflection = new reflectionPkg.grpc.reflection.v1.ServerReflection(
+      `127.0.0.1:${handle.port}`,
+      grpc.credentials.createInsecure(),
+    );
+    const files = await new Promise<any[]>((resolve, reject) => {
+      const call = reflection.ServerReflectionInfo();
+      call.on(
+        'data',
+        (msg: {
+          fileDescriptorResponse?: {fileDescriptorProto?: Uint8Array[]};
+        }) => {
+          const bins = msg.fileDescriptorResponse?.fileDescriptorProto ?? [];
+          resolve(
+            bins.map(bin => descriptor.FileDescriptorProto.decode(bin) as any),
+          );
+          call.end();
+        },
+      );
+      call.on('error', reject);
+      call.write({
+        fileContainingSymbol: 'nockchain.public.v2.NockchainBlockService',
+      });
+    });
+    reflection.close();
+
+    const publicFile = files.find(
+      file => file.package === 'nockchain.public.v2',
+    );
+    const request = publicFile?.messageType?.find(
+      (message: {name?: string}) => message.name === 'WalletGetBalanceRequest',
+    );
+    const address = request?.field?.find(
+      (field: {name?: string}) => field.name === 'address',
+    );
+    expect(address?.typeName).toBe('.nockchain.common.v1.Base58Pubkey');
+    expect(publicFile?.dependency).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/common_v1/),
+        expect.stringMatching(/common_v2/),
+      ]),
+    );
+    expect(
+      files.some(file =>
+        (file.messageType ?? []).some(
+          (message: {name?: string}) => message.name === 'Base58Pubkey',
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it('returns blocks descending from the tip with correct fields', async () => {
     const res = await getBlocks({
       page: {client_page_items_limit: 10, page_token: ''},
