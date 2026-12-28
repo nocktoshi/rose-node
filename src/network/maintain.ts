@@ -25,13 +25,18 @@ export interface ReseedEmptyDeps {
 export const reseedWhenEmpty = (
   deps: ReseedEmptyDeps,
   intervalMs = PEER_RESEED_INTERVAL_MS,
+  minPeers = 1,
 ): PeerReseeder => {
   let stopped = false;
   let inflight: Promise<void> | undefined;
 
   const run = async (): Promise<void> => {
-    if (stopped || deps.peerCount() > 0) return;
-    log.warn('no connected peers, redialing bootstrap');
+    if (stopped || deps.peerCount() >= minPeers) return;
+    log.warn(
+      deps.peerCount() === 0
+        ? 'no connected peers, redialing bootstrap'
+        : `only ${deps.peerCount()} connected peer(s), redialing bootstrap`,
+    );
     await deps.redial();
   };
 
@@ -66,6 +71,9 @@ export const reseedWhenEmpty = (
   };
 };
 
+/** Keep dialing bootstrap until the swarm has at least this many peers. */
+export const MIN_SWARM_PEERS = 8;
+
 export const reseedSwarmWhenEmpty = (
   swarm: Swarm,
   bootstrap: readonly string[],
@@ -88,4 +96,5 @@ export const reseedSwarmWhenEmpty = (
       },
     },
     intervalMs,
+    MIN_SWARM_PEERS,
   );

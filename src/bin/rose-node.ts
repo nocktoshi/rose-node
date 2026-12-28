@@ -21,6 +21,17 @@ const STATUS_INTERVAL_MS = 15_000;
 const PID_PATH = join(DATA_DIR, 'rose-node.pid');
 const short = shortId;
 
+const syncTarget = (node: {
+  store: BlockStore;
+  follower: {networkTipHeight: bigint | null};
+}): bigint | null => {
+  const heard = node.follower.networkTipHeight;
+  const stored = node.store.getHeardTip();
+  if (heard === null) return stored;
+  if (stored === null) return heard;
+  return heard > stored ? heard : stored;
+};
+
 const bootstrapOverride = process.env.ROSE_NODE_BOOTSTRAP?.split(',')
   .map(s => s.trim())
   .filter(Boolean);
@@ -329,7 +340,7 @@ const runStart = async (): Promise<void> => {
   const samples: {at: number; complete: number}[] = [];
 
   const refreshProgress = (): void => {
-    const plan = planSync(node.store, node.follower.networkTipHeight);
+    const plan = planSync(node.store, syncTarget(node));
     dash.plan = plan;
     const now = Date.now();
     samples.push({at: now, complete: plan.complete});
@@ -345,8 +356,7 @@ const runStart = async (): Promise<void> => {
 
   const progress = setInterval(() => {
     refreshProgress();
-    const plan =
-      dash.plan ?? planSync(node.store, node.follower.networkTipHeight);
+    const plan = dash.plan ?? planSync(node.store, syncTarget(node));
     log.info(
       formatProgress({
         tipHeight: plan.tipHeight,
@@ -418,10 +428,9 @@ const runStart = async (): Promise<void> => {
     formatProgress({
       tipHeight:
         dash.plan?.tipHeight ??
-        planSync(node.store, node.follower.networkTipHeight).tipHeight,
+        planSync(node.store, syncTarget(node)).tipHeight,
       percent:
-        dash.plan?.percent ??
-        planSync(node.store, node.follower.networkTipHeight).percent,
+        dash.plan?.percent ?? planSync(node.store, syncTarget(node)).percent,
       throughput: dash.throughput,
       etaSeconds: dash.etaSeconds,
       synced: dash.synced,

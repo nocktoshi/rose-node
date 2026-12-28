@@ -21,7 +21,24 @@ describe('reseedWhenEmpty', () => {
     reseeder.stop();
   });
 
-  it('leaves reconnects to libp2p while any peer is connected', async () => {
+  it('leaves reconnects to libp2p while the peer floor is met', async () => {
+    const redial = vi.fn(async () => {});
+    const reseeder = reseedWhenEmpty(
+      {
+        peerCount: () => 8,
+        redial,
+        subscribeDisconnect: () => () => {},
+      },
+      60_000,
+      8,
+    );
+
+    await reseeder.tick();
+    expect(redial).not.toHaveBeenCalled();
+    reseeder.stop();
+  });
+
+  it('redials bootstrap while fewer peers than the floor are connected', async () => {
     const redial = vi.fn(async () => {});
     const reseeder = reseedWhenEmpty(
       {
@@ -30,10 +47,11 @@ describe('reseedWhenEmpty', () => {
         subscribeDisconnect: () => () => {},
       },
       60_000,
+      8,
     );
 
     await reseeder.tick();
-    expect(redial).not.toHaveBeenCalled();
+    expect(redial).toHaveBeenCalledTimes(1);
     reseeder.stop();
   });
 

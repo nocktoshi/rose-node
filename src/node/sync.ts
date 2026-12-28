@@ -39,6 +39,8 @@ const FRONTIER_UNPROVEN_TIMEOUT_MS = 12_000;
 const UNPROVEN_SINGLE_TIMEOUT_MS = 8_000;
 const SINGLE_CONCURRENCY = 4;
 const IDLE_WAIT_MS = 250;
+/** How often a caught-up node asks peers for the block after its tip. */
+const TIP_PROBE_MS = 5_000;
 const PEER_INFLIGHT_CAP = 4;
 const LOOKAHEAD_PEER_CAP = 3;
 const MAX_PEER_ATTEMPTS = 8;
@@ -97,6 +99,8 @@ export interface SyncOptions {
   readonly idle?: boolean;
   /** Latest heard network tip; defaults to the store's heard tip. */
   readonly targetHeight?: () => bigint | null;
+  /** Override the caught-up tip probe interval. */
+  readonly tipProbeMs?: number;
 }
 
 export interface SyncResult {
@@ -126,8 +130,49 @@ const chunksOf = (plan: SyncPlan, rangeLen: number): SyncChunk[] => {
   return chunks;
 };
 
-const targetOf = (store: BlockStore, options: SyncOptions): bigint | null =>
-  options.targetHeight?.() ?? store.getHeardTip();
+const targetOf = (store: BlockStore, options: SyncOptions): bigint | null => {
+  const heard = options.targetHeight?.() ?? null;
+  const stored = store.getHeardTip();
+  if (heard === null) return stored;
+  if (stored === null) return heard;
+  return heard > stored ? heard : stored;
+};
+
+const fetchedHeight = (block: FetchedBlock): bigint | null => {
+  if (block.page) return block.page.height;
+  return block.height ?? null;
+};
+
+/**
+ * Gossip can go quiet while a peer still has a newer block. Ask for the
+ * height after the local tip and raise the sync target when it exists.
+ */
+const probeNextTip = async (
+  store: BlockStore,
+  fetchRange: SyncFetcher,
+  options: SyncOptions,
+): Promise<boolean> => {
+  const tip = store.getTip();
+  if (!tip) return false;
+  const start = tip.height + 1n;
+  try {
+    const blocks = await fetchRange(start, 1);
+    let highest = tip.height;
+    for (const block of blocks) {
+      const height = fetchedHeight(block);
+      if (height !== null && height > highest) highest = height;
+    }
+    if (highest <= tip.height) return false;
+    store.noteHeardTip(highest);
+    log.debug(`tip probe found #${highest}; local tip #${tip.height}`);
+    options.onPlan?.(planSync(store, targetOf(store, options)));
+    return true;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.debug(`tip probe #${start} missed: ${message}`);
+    return false;
+  }
+};
 
 const yieldLoop = (): Promise<void> =>
   new Promise(resolve => {
@@ -1155,6 +1200,8 @@ export const sync = async (
   fetchRange: SyncFetcher,
   options: SyncOptions = {},
 ): Promise<void> => {
+  let lastProbe = 0;
+  const probeEvery = options.tipProbeMs ?? TIP_PROBE_MS;
   while (!aborted(options.signal)) {
     ensurePrefix(store);
     const plan = planSync(store, targetOf(store, options));
@@ -1182,6 +1229,10 @@ export const sync = async (
       continue;
     }
     if (options.idle === false) return;
+    if (Date.now() - lastProbe >= probeEvery) {
+      lastProbe = Date.now();
+      if (await probeNextTip(store, fetchRange, options)) continue;
+    }
     await wait(IDLE_WAIT_MS, options.signal);
   }
 };

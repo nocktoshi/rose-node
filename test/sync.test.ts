@@ -6,6 +6,7 @@ import {indexPageTransactions} from '../src/consensus/tx/decode.js';
 import {peerTraffic, resetPeerStats} from '../src/network/peer-stats.js';
 import {ensurePrefix, planSync} from '../src/node/plan.js';
 import {
+  sync,
   syncOnce,
   type FetchedBlock,
   type SyncFetcher,
@@ -473,5 +474,24 @@ describe('syncOnce', () => {
     });
     expect(first.stopped).toBe('caught up');
     expect(planSync(store, 5n).missing).toBe(0);
+  });
+
+  it('fetches the next block when gossip has not raised the tip', async () => {
+    for (let h = 0n; h <= 5n; h++) storeComplete(store, h, h === 5n);
+    store.noteHeardTip(5n);
+    const abort = new AbortController();
+    const running = sync(store, chainFetcher(), {
+      signal: abort.signal,
+      targetHeight: () => 5n,
+      tipProbeMs: 20,
+    });
+    const deadline = Date.now() + 2_000;
+    while ((store.getTip()?.height ?? 0n) < 6n && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    abort.abort();
+    await running;
+    expect(store.getHeardTip()).toBeGreaterThanOrEqual(6n);
+    expect(store.getTip()?.height).toBe(6n);
   });
 });
