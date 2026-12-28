@@ -20,7 +20,7 @@ import {
   jamTree,
   type NounTree,
 } from '@nockchain/rose-ts/internal';
-import {parseHeardBlock} from '../primitives/index.js';
+import {classifyPow, parseHeardBlock} from '../primitives/index.js';
 import type {CoinbaseEntry, Page} from '../primitives/index.js';
 import type {BlockStore, Header} from '../storage/index.js';
 
@@ -259,6 +259,72 @@ const getBlockDetails = (
   };
 };
 
+const powNoun = (page: NounTree): NounTree | undefined => {
+  if (page.tag === 'atom') return undefined;
+  const v1 = page.head.tag === 'atom' && page.head.value.value === 1n;
+  let cur: NounTree = page;
+  const skip = v1 ? 2 : 1;
+  for (let i = 0; i < skip; i++) {
+    if (cur.tag === 'atom') return undefined;
+    cur = cur.tail;
+  }
+  if (cur.tag === 'atom') return undefined;
+  return cur.head;
+};
+
+const getBlockProof = (
+  store: BlockStore,
+  request: {height?: string | number; block_id?: {hash?: string}},
+): Dispatch<unknown> => {
+  const header =
+    request.block_id?.hash !== undefined
+      ? store.getHeader(request.block_id.hash)
+      : request.height !== undefined
+        ? store.getBlockByHeight(BigInt(request.height))
+        : undefined;
+  if (!header) {
+    return {response: {error: {code: 8, message: 'block not found'}}};
+  }
+  const body = store.getBody(header.blockId);
+  if (!body) {
+    return {response: {error: {code: 8, message: 'block body not stored'}}};
+  }
+  let page: NounTree;
+  try {
+    const noun = cueTree(body);
+    if (!noun || noun.tag === 'atom') {
+      return {
+        response: {error: {code: 8, message: 'block body is not a page'}},
+      };
+    }
+    page = noun.tail;
+  } catch {
+    return {response: {error: {code: 8, message: 'block body is not a page'}}};
+  }
+  const pow = powNoun(page);
+  if (!pow || pow.tag === 'atom') {
+    return {response: {error: {code: 8, message: 'proof not stored'}}};
+  }
+  const classified = classifyPow(pow);
+  if (classified.puzzle === 'none') {
+    return {response: {error: {code: 8, message: 'proof not stored'}}};
+  }
+  return {
+    response: {
+      proof: {
+        block_id: toHash(header.blockId),
+        height: header.height.toString(),
+        block_jam: body,
+        proof_jam: jamTree(pow.tail),
+        puzzle: classified.puzzle,
+        ...(classified.proofVersion === null
+          ? {}
+          : {proof_version: classified.proofVersion}),
+      },
+    },
+  };
+};
+
 const getTransactionBlock = (
   store: BlockStore,
   request: {tx_id?: {hash?: string}},
@@ -362,6 +428,11 @@ export const dispatchBlock = (
       return getTransactionBlock(store, request as {tx_id?: {hash?: string}});
     case 'GetTransactionDetails':
       return getTransactionDetails(store, request as {tx_id?: {hash?: string}});
+    case 'GetBlockProof':
+      return getBlockProof(
+        store,
+        request as {height?: string | number; block_id?: {hash?: string}},
+      );
     default:
       return {
         error: {
@@ -396,5 +467,6 @@ export const makeBlockService = (
     GetTransactionDetails: handler(
       'GetTransactionDetails',
     ) as grpc.UntypedHandleCall,
+    GetBlockProof: handler('GetBlockProof') as grpc.UntypedHandleCall,
   };
 };

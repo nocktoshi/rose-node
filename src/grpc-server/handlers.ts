@@ -89,6 +89,7 @@ export const makeBlockHandlers = (
     GetBlockDetails: method('GetBlockDetails'),
     GetTransactionBlock: method('GetTransactionBlock'),
     GetTransactionDetails: method('GetTransactionDetails'),
+    GetBlockProof: method('GetBlockProof'),
   };
 };
 

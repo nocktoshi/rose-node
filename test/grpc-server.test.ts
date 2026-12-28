@@ -219,3 +219,45 @@ describe('gRPC server — NockchainBlockService.GetBlocks', () => {
     expect(details.details.outputs[0].lock_summary).toBe('lock:out');
   });
 });
+
+describe('gRPC server — NockchainBlockService.GetBlockProof', () => {
+  it('returns the stored STARK jam for a real block', async () => {
+    // STARK verification of the fixture takes several seconds.
+    const {readFileSync, existsSync} = await import('node:fs');
+    const fixture = join(here, 'fixtures', 'heard-block.jam');
+    if (!existsSync(fixture)) return;
+    const {parseHeardBlock} = await import('../src/primitives/index.js');
+    const {verifyStarkProof} = await import('@nockchain/rose-ts');
+    const {cueTree} = await import('@nockchain/rose-ts/internal');
+
+    const dir = mkdtempSync(join(tmpdir(), 'rose-node-proof-'));
+    const store = BlockStore.open(dir);
+    const body = readFileSync(fixture);
+    const page = parseHeardBlock(body);
+    store.acceptBlock(page, body);
+    const handle = await startGrpcServer(store, {port: 0, host: '127.0.0.1'});
+    const client = new pkg.nockchain.public.v2.NockchainBlockService(
+      `127.0.0.1:${handle.port}`,
+      grpc.credentials.createInsecure(),
+    );
+    try {
+      const res: any = await new Promise((resolve, reject) =>
+        client.GetBlockProof(
+          {height: page.height.toString()},
+          (e: unknown, r: unknown) => (e ? reject(e) : resolve(r)),
+        ),
+      );
+      expect(res.proof.height).toBe(page.height.toString());
+      expect(res.proof.puzzle).toBe('zk');
+      expect(Buffer.from(res.proof.block_jam).equals(body)).toBe(true);
+      const proof = cueTree(res.proof.proof_jam);
+      expect(proof).toBeTruthy();
+      expect(verifyStarkProof(proof)).toBe(true);
+    } finally {
+      client.close();
+      await handle.stop();
+      await store.close();
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+});

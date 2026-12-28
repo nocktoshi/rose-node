@@ -128,7 +128,9 @@ Exposes the public v1 and v2 APIs (`NockchainService`, `NockchainBlockService`,
 `NockchainMetricsService`) from LMDB and this process. `GetBlocks` is served
 from the index (descending pages, hex-height page tokens, `current_height` =
 tip, real block-ids). `GetBlockDetails` adds the decoded coinbase split and
-page message. `GetTransactionBlock` and `GetTransactionDetails` read the
+page message. `GetBlockProof` returns the stored `[%heard-block page]` jam and
+the jammed proof noun so a client can recompute the block id and verify the
+STARK, or the AI certificate, itself. `GetTransactionBlock` and `GetTransactionDetails` read the
 transaction index. `WalletGetBalance` reads notes by lock first-name. A
 single-sig pubkey hash (the address nockscan shows) is resolved to that
 first-name. Notes come from transactions fetched for blocks this node has

@@ -8,6 +8,7 @@ export type {
   PuzzleKind,
 } from './page.js';
 export {
+  classifyPow,
   gossipKind,
   parseHeardBlock,
   parseHeardTx,
