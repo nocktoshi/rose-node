@@ -72,7 +72,7 @@ export const reseedWhenEmpty = (
 };
 
 /** Keep dialing bootstrap until the swarm has at least this many peers. */
-export const MIN_SWARM_PEERS = 8;
+export const MIN_SWARM_PEERS = 4;
 
 export const reseedSwarmWhenEmpty = (
   swarm: Swarm,
